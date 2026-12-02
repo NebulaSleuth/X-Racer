@@ -1,0 +1,77 @@
+; racer.mus - the racer demo's soundtrack.  D major, tempo 5 (150 BPM).
+; Bright driving music: an octave-bouncing bass, drums with chord stabs
+; between the hits on the same voice, a pulse lead, a wah lead for the
+; middle section and a saw lead for the return.  32 bars:
+;   intro   D A Bm G                (bass, drums and stabs; a pickup)
+;   A       D A Bm G D A G A
+;   B       Bm G D A Bm G E A       (wah lead)
+;   A'      D A Bm G D A G A        (saw lead)
+;   outro   G A D D                 (back to the top)
+tempo 5
+
+; ---- bass (v2)
+pattern bD  { @bass_p o2 d8 o3 d8 o2 d8 o3 d8 o2 d8 o3 d8 o2 d8 o3 d8 }
+pattern bA  { @bass_p o2 a8 o3 a8 o2 a8 o3 a8 o2 a8 o3 a8 o2 a8 o3 a8 }
+pattern bBm { @bass_p o2 b8 o3 b8 o2 b8 o3 b8 o2 b8 o3 b8 o2 b8 o3 b8 }
+pattern bG  { @bass_p o2 g8 o3 g8 o2 g8 o3 g8 o2 g8 o3 g8 o2 g8 o3 g8 }
+pattern bE  { @bass_p o2 e8 o3 e8 o2 e8 o3 e8 o2 e8 o3 e8 o2 e8 o3 e8 }
+pattern sBm { @bass o2 b8 b8 o3 b8 o2 b8 b8 o3 b8 o2 b8 o3 b8 }
+pattern sG  { @bass o2 g8 g8 o3 g8 o2 g8 g8 o3 g8 o2 g8 o3 g8 }
+pattern sD  { @bass o2 d8 d8 o3 d8 o2 d8 d8 o3 d8 o2 d8 o3 d8 }
+pattern sA  { @bass o2 a8 a8 o3 a8 o2 a8 a8 o3 a8 o2 a8 o3 a8 }
+pattern sE  { @bass o2 e8 e8 o3 e8 o2 e8 e8 o3 e8 o2 e8 o3 e8 }
+
+; ---- drums with chord stabs between them (v3)
+pattern dD  { @kick_big o4 c8 @arp_maj o4 d8 @snare o5 c8 @arp_maj o4 d8 @kick_big o4 c8 @arp_maj o4 d8 @snare o5 c8 @hat o7 c8 }
+pattern dA  { @kick_big o4 c8 @arp_maj o4 a8 @snare o5 c8 @arp_maj o4 a8 @kick_big o4 c8 @arp_maj o4 a8 @snare o5 c8 @hat o7 c8 }
+pattern dBm { @kick_big o4 c8 @arp_min o4 b8 @snare o5 c8 @arp_min o4 b8 @kick_big o4 c8 @arp_min o4 b8 @snare o5 c8 @hat o7 c8 }
+pattern dG  { @kick_big o4 c8 @arp_maj o4 g8 @snare o5 c8 @arp_maj o4 g8 @kick_big o4 c8 @arp_maj o4 g8 @snare o5 c8 @hat o7 c8 }
+pattern dE  { @kick_big o4 c8 @arp_maj o4 e8 @snare o5 c8 @arp_maj o4 e8 @kick_big o4 c8 @arp_maj o4 e8 @snare o5 c8 @hat o7 c8 }
+pattern fill { @kick_big o4 c8 @snare o5 c16 c16 c8 c16 c16 @tom_big o4 c8 @tom_big o3 a8 @tom_big o3 f8 @crash o6 a8 }
+
+; ---- the lead's tune (8 bars over D A Bm G D A G A)
+pattern tuneA {
+  o5 a4 f+8 a8 o6 d4 c+8 d8
+  o6 e4. c+8 o5 a2
+  o5 b8 o6 c+8 d8 f+8 e4 d4
+  o6 d4 o5 b8 g8 b2
+  o5 a4 f+8 a8 o6 d4 f+8 a8
+  o6 g4. f+8 e2
+  o6 d8 e8 d8 o5 b8 g4 b4
+  o5 a2 c+4 e4
+}
+
+v1 {
+  r1 r1 r1
+  @lead r2 o5 a8 b8 o6 c+8 d8
+  @lead $tuneA
+  @lead_f
+  o5 f+8 b8 o6 d8 f+8 e4 d4
+  o6 d8 e8 d8 o5 b8 g2
+  o5 a8 o6 d8 f+8 a8 g4 f+4
+  o6 e2. r4
+  o5 f+8 b8 o6 d8 f+8 a4 g4
+  o6 g8 f+8 e8 d8 o5 b4 o6 d4
+  o6 e8 g+8 b8 o7 d8 c+8 o6 b8 g+8 e8
+  o6 a2. r4
+  @lead_saw $tuneA
+  @lead
+  o6 d2 o5 b2
+  o5 a2 o6 c+2
+  o6 d1
+  r1
+}
+v2 {
+  $bD $bA $bBm $bG
+  $bD $bA $bBm $bG $bD $bA $bG $bA
+  $sBm $sG $sD $sA $sBm $sG $sE $sA
+  $bD $bA $bBm $bG $bD $bA $bG $bA
+  $bG $bA $bD $bD
+}
+v3 {
+  $dD $dA $dBm $fill
+  $dD $dA $dBm $dG $dD $dA $dG $fill
+  $dBm $dG $dD $dA $dBm $dG $dE $fill
+  $dD $dA $dBm $dG $dD $dA $dG $fill
+  $dG $dA $dD $fill
+}

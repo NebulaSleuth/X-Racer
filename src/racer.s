@@ -1,0 +1,3637 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Copyright (C) 2026 Michael Hartman
+;
+; racer.s - Racer: a pseudo-3D road racer on a 1 MHz 6510.
+;
+; The whole visible frame is the screen (the wide window: 384x272 on PAL,
+; 384x223 on NTSC).  The road is drawn the way the arcade racers drew it:
+; one picture of a straight road in perspective, shown a raster line at a
+; time with its own scroll.
+;
+;   Layer 1 (the road) is a 4-bit tile map, 2048x256 pixels: row r (0-160)
+;   is the road at depth row r, the asphalt 1.5 r pixels each side of
+;   x = 512; the left 1024 pixels in palette bank 1 (the light stripe), the
+;   right 1024 the same tiles in bank 2 (the dark stripe).  For each "entry"
+;   (two raster lines, or one when the CPU is fast enough) the demo writes
+;   scroll X (where the road's centre is: the curve, the car's place on the
+;   road, which stripe) and scroll Y (which depth row: flat road, hills).
+;   VIC-X latches the layer setup at the start of each line, so a write
+;   made during a line shows from the next one.
+;   Layer 0 (sky, mountains, hills) is an 8-bit tile map, 512x256, behind
+;   the road, scrolled sideways in the curves; its horizon follows the
+;   road's.
+;
+; Two raster interrupts a frame: IRQ A above the window (the sky's scroll,
+; layer 1 off, a frame of music, a new set of entries when the main
+; program has one) and IRQ B just above the road, which waits for each
+; entry's line by reading $D012 and writes its three bytes through port 1;
+; it holds the CPU until the road's last entry.  A raster IRQ for each
+; entry would not fit: its entry and exit alone cost more than the 63
+; cycles of a line (see the notes in demos/README.md).
+;
+; The main program computes the next set of entries (into the other buffer)
+; from the track: segments with a curve, a slope and roadside objects
+; (tables.inc, from build.py).  Up to eight regions are visible: the
+; segment the car is on, the ones after it; each has its curve (the road's
+; centre bends by a second difference per entry) and its slope (how many
+; depth rows an entry moves on).  Roadside objects and the rival cars are
+; sprites of the sprite engine at eight pre-drawn sizes (4-bit, in XRAM);
+; when an object's size changes, its new size is copied by DMA into the
+; spare one of its two VRAM slots and the entry points there.  The player
+; hits them through the collision list.  Text is 8x8 blits into 64x8
+; sprites, as in the shooter.
+;
+; Stages: four, a palette each (coast, desert, snow, dusk): at each
+; checkpoint the road and sky colours fade to the next stage's over 16
+; steps, copied from XRAM.  The timer gains time at each checkpoint; at 0,
+; TIME UP and back to the demo, which drives itself.  Joystick in port 2
+; (fire or up: accelerate, down: brake), or the keys A and D (steer), W or
+; space (accelerate) and S (brake).
+;
+; Test builds: -D RACER_LOAD ends the run after 600 steps with the highest
+; raster line a step ended on (halved), or 200 + the steps that took three
+; frames or more, as VICE's exit code (-debugcart); -D RACER_V1 ignores
+; CAP_FEAT2; -D RACER_PLAY starts a game at once, driven by the autopilot.
+
+NEED_XRAM_MB = 2
+NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FEAT_WINDOWS
+HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
+HUDSHN       = $AA40                ; what they show
+CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
+LD_IN        = $3E00                ; the loader's buffer, above this program
+.include "demo.inc"
+.include "assets.inc"
+.include "tables.inc"
+.include "racer_gen.inc"
+.import __BSS_RUN__, __BSS_SIZE__
+
+; --- VRAM -------------------------------------------------------------------
+ROAD_TILES_V = $00000           ; 4-bit 8x8
+ROAD_MAP_V   = $01000           ; 256 x 32 entries
+SKY_TILES_V  = $05000           ; 8-bit 8x8
+SKY_MAP_V    = $0B000           ; 64 x 32 entries
+FONT_V       = $0C000           ; 64 glyphs, 8x8 8-bit
+HUD_V        = $0D000           ; seven text patterns, 64x8 8-bit
+CAR_V        = $0E000           ; the player's car, three 64x64 4-bit
+OBJ_V        = $10000           ; two 2 KB slots an object, to $20000
+.assert ROAD_TILES_LEN <= ROAD_MAP_V - ROAD_TILES_V, error, "road tiles too long"
+.assert ROAD_MAP_LEN = 256 * 32 * 2, error, "the road map is not 256 x 32"
+.assert SKY_TILES_LEN <= SKY_MAP_V - SKY_TILES_V, error, "sky tiles too long"
+.assert SKY_MAP_LEN = 64 * 32 * 2, error, "the sky map is not 64 x 32"
+.assert CAR_LEN = 3 * 2048, error, "three car patterns"
+
+P_CAR0  = CAR_V / 32            ; going straight, left half
+P_CARL  = CAR_V / 32 + 64       ; turning left: left half
+P_CARR  = CAR_V / 32 + 128      ;               right half
+
+; --- C64 RAM (under BASIC; the program runs with $01 = $35) ------------------
+EXL0    = $A000                 ; entry tables, two buffers: scroll X low,
+EXH0    = $A100                 ; scroll X high (bit 2: the dark copy),
+EYL0    = $A200                 ; scroll Y low
+EXL1    = $A300
+EXH1    = $A400
+EYL1    = $A500
+YK      = $A600                 ; each entry's first window line, low byte
+STR     = $A700                 ; stripe: 4 where bit 6 of the index is set
+STR0    = $A800                 ; zeros (no stripes near the horizon)
+SPRTAB0 = $A900                 ; the sprite table, two buffers, sent
+SPRTAB1 = $AB00                 ; each step by the last road IRQ
+CHARS   = $C000                 ; screen codes $00-$3F from the character ROM
+
+; --- sprite entries -------------------------------------------------------------
+NTEXT   = 7                     ; text 0-6
+S_MSG   = 4                     ; and 5: the message, double width
+S_CAR   = 7                     ; and 8: the player's car
+S_OBJ   = 9                     ; objects, nearest first
+NOBJ    = 16
+NRIV    = 5                     ; objects 0-4 are the rival cars
+NSPR    = S_OBJ + NOBJ          ; 25
+
+G_PLAYER = %0001
+G_CAR    = %0010
+G_SCEN   = %0100
+
+JOY_UP    = 1
+JOY_DOWN  = 2
+JOY_LEFT  = 4
+JOY_RIGHT = 8
+JOY_FIRE  = 16
+
+HUD_BG  = 254
+HUD_FG  = 255
+ORDER   = (3 << VICX_ORDER_SPR) | (1 << VICX_ORDER_L0) | (2 << VICX_ORDER_L1)
+
+ROW_BOT  = 160                  ; the depth row at the bottom of the window
+SCUT     = 22                   ; no stripes above this depth row
+NREG     = 6                    ; regions at most
+MAXSPD   = 28 * 256             ; units a frame, 8.8
+ZNEAR    = 380                  ; closer than this: passed
+ZFAR     = 8192                 ; further: too small to draw
+ZSPAWN   = 9000                 ; roadside objects appear this far ahead
+ZHIT     = 900                  ; closer than this: can collide
+LANE     = 170                  ; lanes at -170, 0, 170 (the asphalt ends at 256)
+HORIZON  = 200                  ; the sky picture's horizon row
+MAXLOAD  = 4                    ; pattern copies a step
+
+ST_DEMO  = 0
+ST_PLAY  = 1
+ST_OVER  = 2
+
+; --- zero page ----------------------------------------------------------------
+ptr     = $02
+pp      = $04
+t0      = $06
+t1      = $07
+t2      = $08
+t3      = $09
+rl      = $0A                   ; compute: depth row, 8.8
+rh      = $0B
+sxf     = $0C                   ; compute: scroll X, 16.8
+sxl     = $0D
+sxh     = $0E
+ndxl    = $0F                   ; compute: scroll X's change an entry, 8.8
+ndxh    = $10
+rbn     = $11                   ; compute: the next boundary
+ri      = $12                   ; compute: the next region
+posf    = $13                   ; the car's place on the track, 24.8
+pos0    = $14
+pos1    = $15
+pos2    = $16
+dt      = $17                   ; frames this step
+spdl    = $18                   ; speed, units a frame, 8.8
+spdh    = $19
+platl   = $1A                   ; the car's place across the road: 256 = the
+plath   = $1B                   ; asphalt's right edge
+joy     = $1C
+tdst    = $1D                   ; 2: a glyph's destination
+gp      = $1F                   ; 2
+ob      = $21                   ; the object
+mA      = $22                   ; 2: multiply, signed
+mB      = $24                   ; 2: unsigned
+mR      = $26                   ; 4
+zb      = $2A                   ; 2
+sv      = $2C
+irq_sa  = $2D
+irq_sx  = $2E
+irq_sy  = $2F
+mptr    = $30                   ; 2: (IRQ) the music frame in window 1
+stron   = $32
+rbreal  = $33
+nlo     = $34                   ; binary search
+nhi     = $35
+rr      = $36                   ; an object's depth row
+kk      = $37
+seed    = $38
+vlat    = $39                   ; 2
+hp      = $3B                   ; hud: the place
+bx_exl  = $3C                   ; 2: the buffer just written
+bx_exh  = $3E                   ; 2
+bx_eyl  = $40                   ; 2
+spt     = $42                   ; 2: the sprite table being built
+nextl   = $44                   ; (IRQ) the next entry's line
+eidx    = $45                   ; (IRQ) the next entry
+
+; A call in the main loop; with -D RACER_PROF=n, call n is timed.
+.macro PCALL routine, n
+  .ifdef RACER_PROF
+    .if RACER_PROF = n
+        jsr prof_start
+        jsr routine
+        jsr prof_end
+    .else
+        jsr routine
+    .endif
+  .else
+        jsr routine
+  .endif
+.endmacro
+
+.code
+main:
+.ifdef RACER_EARLY
+  .if RACER_EARLY = 1
+        jsr early
+  .endif
+.endif
+        lda #<__BSS_RUN__               ; the variables start at 0
+        sta ptr
+        lda #>__BSS_RUN__
+        sta ptr + 1
+        ldx #>(__BSS_SIZE__ + 255)
+        lda #0
+        tay
+:       sta (ptr),y
+        iny
+        bne :-
+        inc ptr + 1
+        dex
+        bne :-
+        ; the character ROM's first 64 characters, while it can be seen
+        lda #$33
+        sta $01
+        ldx #0
+:       lda $D000,x
+        sta CHARS,x
+        lda $D100,x
+        sta CHARS + $100,x
+        inx
+        bne :-
+        lda #$35                        ; RAM everywhere but I/O
+        sta $01
+        lda #<nmi
+        sta $FFFA
+        lda #>nmi
+        sta $FFFB
+        lda #0
+        sta $D020
+        sta $D021
+        sta $D015                       ; no VIC-II sprites
+        sta $DC02                       ; CIA 1 ports inputs (the joysticks)
+        sta $DC03
+        sta $3FFF                       ; the VIC-II's idle byte: background
+        ldx #24
+:       sta $D400,x
+        dex
+        bpl :-
+        lda #$0F
+        sta $D418
+
+        lda VICX_CAP_SPR                ; enough sprite entries? (0: 256)
+        beq :+
+        cmp #NSPR
+        bcs :+
+        ldx #<msg_nospr
+        ldy #>msg_nospr
+        jmp demo_fail
+:
+        ; v2: no badlines (X8), the maths unit (X6)
+        lda #0
+        sta has_math
+        sta ctrl_x8
+.ifndef RACER_V1
+        lda VICX_CAP_FEAT
+        bpl @v1
+        lda VICX_CAP_FEAT2
+        and #VICX_FEAT2_NOBADL
+        beq :+
+        lda #VICX_CTRL_NOBADL
+        sta ctrl_x8
+:       lda VICX_CAP_FEAT2
+        and #VICX_FEAT2_MATH
+        sta has_math
+@v1:
+.endif
+        ; the whole visible frame (as the shooter): PAL 35 lines above the
+        ; 200 and 37 below, NTSC 12 and 11
+        ldx #35
+        ldy #37
+        lda #<272
+        sta scr_h
+        lda #>272
+        sta scr_h + 1
+        lda #51 - 35
+        sta rtop
+        lda #50
+        sta fps_sec
+        lda #1
+        sta late
+        lda $02A6
+        bne :+
+        ldx #12
+        ldy #11
+        lda #223
+        sta scr_h
+        lda #0
+        sta scr_h + 1
+        lda #51 - 12
+        sta rtop
+        lda #60
+        sta fps_sec
+        lda #0
+        sta late
+:       VICX_P0_SET VICX_WIDE_LEFT, VICX_STEP_1
+        lda #32
+        sta VICX_P0_DATA
+        sta VICX_P0_DATA
+        stx VICX_P0_DATA
+        sty VICX_P0_DATA
+        VICX_P0_SET VICX_ORDER, VICX_STEP_0
+        lda #ORDER
+        sta VICX_P0_DATA
+
+        ; the big tables (tables.inc) into RAM; artwork: XRAM -> VRAM, and
+        ; the first stage's colours
+        XRAM_TO_C64 RAM_TABLES, RACER_RAM, RAM_TABLES_LEN
+        DMA_WAIT
+        XRAM_TO_VRAM ROAD_TILES, ROAD_TILES_V, ROAD_TILES_LEN
+        XRAM_TO_VRAM ROAD_MAP, ROAD_MAP_V, ROAD_MAP_LEN
+        XRAM_TO_VRAM SKY_TILES, SKY_TILES_V, SKY_TILES_LEN
+        XRAM_TO_VRAM SKY_MAP, SKY_MAP_V, SKY_MAP_LEN
+        XRAM_TO_VRAM CAR, CAR_V, CAR_LEN
+        XRAM_TO_VRAM PAL, VICX_PALETTE + 16 * 4, 960
+        SET_PAL HUD_BG, 12, 14, 36
+        SET_PAL HUD_FG, 255, 255, 255
+        LAYER_SET VICX_LAYER1, VICX_LMODE_TILE4, VICX_MAP_W256 | VICX_MAP_H32, ROAD_MAP_V, ROAD_TILES_V, 320, 0, 0, 0
+        LAYER_SET VICX_LAYER0, VICX_LMODE_TILE8, VICX_MAP_W64 | VICX_MAP_H32, SKY_MAP_V, SKY_TILES_V, 0, 0, 0, 0
+
+        ; the font: glyph 0 a solid blank, then screen codes 1-63, the
+        ; space a gap
+        VICX_P0_SET FONT_V, VICX_STEP_1
+        lda #HUD_BG
+        P0_FILL 64
+        lda #1
+        sta t2
+:       jsr glyph
+        inc t2
+        lda t2
+        cmp #64
+        bne :-
+        ; text patterns: clear
+        DMA_DESC 0, VICX_DMA_FILL, VICX_DMA_DST_VRAM, 0, HUD_V, NTEXT * 512, 0, 0, 0, 0, 0, VICX_DMA_NONE
+        lda #0
+        sta VICX_DMA_CMD
+        DMA_WAIT
+
+        ; tables in RAM
+        ldx #0
+:       txa
+        and #$40
+        lsr
+        lsr
+        lsr
+        lsr
+        sta STR,x
+        lda #0
+        sta STR0,x
+        sta HUDTXT,x
+        lda #$20
+        sta HUDSHN,x                    ; (shown: spaces, as cleared)
+        inx
+        bne :-
+        ldx #NTEXT * 8 - 1
+        lda #$20
+:       sta HUDTXT,x
+        dex
+        bpl :-
+        lda #2
+        sta eh
+        jsr set_yk
+
+        ; the sprite table
+        DMA_DESC 0, VICX_DMA_FILL, VICX_DMA_DST_VRAM, 0, VICX_SPRITES, 1024, 0, 0, 0, 0, 0, VICX_DMA_NONE
+        lda #0
+        sta VICX_DMA_CMD
+        DMA_WAIT
+        ldx #0
+        txa
+:       sta SPRTAB0,x
+        sta SPRTAB1,x
+        inx
+        bne :-
+        ldx #NTEXT * 8 - 1              ; the text sprites
+:       lda txt_spr,x
+        sta SPRTAB0,x
+        sta SPRTAB1,x
+        dex
+        bpl :-
+        lda #VICX_S_8BIT | VICX_S_DOUBLE        ; the message: double width
+        sta SPRTAB0 + S_MSG * 8 + VICX_S_ATTR
+        sta SPRTAB0 + (S_MSG + 1) * 8 + VICX_S_ATTR
+        sta SPRTAB1 + S_MSG * 8 + VICX_S_ATTR
+        sta SPRTAB1 + (S_MSG + 1) * 8 + VICX_S_ATTR
+        ; descriptors: 1 the table (RAM -> $20400), 2 a glyph (8x8 into a
+        ; 64-wide pattern), 3 an object's pattern (XRAM -> VRAM)
+        DMA_DESC 1, VICX_DMA_COPY, VICX_DMA_SRC_C64 | VICX_DMA_DST_VRAM, SPRTAB0, VICX_SPRITES, NSPR * 8, 0, 0, 0, 0, 0, VICX_DMA_NONE
+        DMA_DESC 2, VICX_DMA_COPY, VICX_DMA_SRC_VRAM | VICX_DMA_DST_VRAM | VICX_DMA_2D, FONT_V, HUD_V, 8, 8, 8, 64, 0, 0, VICX_DMA_NONE
+        DMA_DESC 3, VICX_DMA_COPY, VICX_DMA_SRC_XRAM | VICX_DMA_DST_VRAM, OBJ, OBJ_V, 32, 0, 0, 0, 0, 0, VICX_DMA_NONE
+
+        lda #VICX_CTRL_L0 | VICX_CTRL_SPR | VICX_CTRL_BGTRANS
+        ora ctrl_x8
+        sta ctrl_sky
+        ora #VICX_CTRL_L1
+        sta ctrl_road
+        lda ctrl_sky
+        sta VICX_CTRL
+        lda #$5A
+        sta seed
+        lda #0
+        sta fade_t
+        sta ready
+        sta stage
+        sta e_steps
+.ifdef RACER_LOAD
+        sta load_n
+        sta load_n + 1
+        sta load_max
+        sta load_slow
+.endif
+        jsr new_demo
+.ifdef RACER_PLAY
+        jsr new_game
+.endif
+        jsr first_step
+.ifdef RACER_EARLY
+  .if RACER_EARLY = 2
+        jsr early
+  .endif
+.endif
+        jsr irq_on
+.ifdef RACER_EARLY
+  .if RACER_EARLY = 3
+        jsr early
+  .endif
+.endif
+        lda VICX_FRAME
+        sta lastf
+
+; --- the main loop: one step --------------------------------------------------
+
+loop:
+:       lda ready                       ; the last step not shown yet
+        bne :-
+        lda VICX_FRAME                  ; frames since the last step
+        tax
+        sec
+        sbc lastf
+        stx lastf
+        bne :+
+        lda #1
+:       cmp #4
+        bcc :+
+        lda #3
+:       sta dt
+.ifdef RACER_STEP
+        jsr step_start
+.endif
+        jsr set_spt
+        PCALL collide, 1
+        PCALL sticks, 2
+        PCALL state_run, 3
+        ldx dt
+:       stx t3
+        jsr physics
+        ldx t3
+        dex
+        bne :-
+        PCALL track, 4
+        PCALL regions, 5
+        PCALL compute, 6
+        PCALL objects, 7
+        PCALL car_sprite, 8
+        PCALL hud, 9
+        PCALL fade, 10
+.ifdef RACER_STEP
+        jsr step_end
+.endif
+        PCALL handover, 11
+        PCALL ptest, 12
+.ifdef RACER_EARLY
+  .if RACER_EARLY = 4
+        lda frame_c
+        cmp #100
+        bne :+
+        jsr early
+:
+  .endif
+.endif
+.ifdef RACER_LOAD
+        jsr load_line
+.endif
+        jsr cpu_end
+        jsr adapt
+.ifdef RACER_DBG
+        inc dbg_n
+        lda dbg_n
+        cmp #200
+        bne :+
+  .if RACER_DBG = 1
+        lda nent
+  .elseif RACER_DBG = 2
+        lda has_math
+  .elseif RACER_DBG = 3
+        lda ri
+  .elseif RACER_DBG = 4
+        lda nvis
+  .elseif RACER_DBG = 5
+        lda ctrl_x8
+  .endif
+        sta $D7FF
+:
+.endif
+        jmp loop
+
+; The road's detail follows the CPU: an entry is two raster lines to start
+; with, three when a step takes three frames or more (at 1 MHz, 25 steps a
+; second then), and a line less when four steps in a row took a frame each
+; (a fast CPU: the Ultimate's turbo).
+adapt:  lda dt
+        cmp #1
+        bne @slow
+        lda eh                          ; a step a frame: more detail
+        cmp #1
+        beq @rts
+        inc e_steps
+        lda e_steps
+        cmp #4
+        bcc @rts
+        ldx eh
+        dex
+        bne @set
+@slow:  lda #0
+        sta e_steps
+        lda dt
+        cmp #3
+        bcc @rts
+        ldx eh                          ; three frames or more: less
+        cpx #3
+        beq @rts
+        inx
+@set:   stx eh
+        jsr set_yk
+        lda #0
+        sta e_steps
+@rts:   rts
+
+; YK: entry k's first window line (low byte), H - eh * (k + 1); and how
+; many entries fit (the road may reach up to line 16).
+set_yk: lda scr_h
+        sta t0
+        lda scr_h + 1
+        sta t1
+        ldx #0
+@l:     sec
+        lda t0
+        sbc eh
+        sta t0
+        lda t1
+        sbc #0
+        sta t1
+        bne @st                         ; 256 or more
+        lda t0
+        cmp #40                         ; (the road no higher than line 40)
+        bcc @end
+@st:    lda t0
+        sta YK,x
+        inx
+        bne @l
+        dex
+@end:   stx nemax
+        rts
+
+; The step's results, for the interrupts: the buffer, the entries, the
+; lines, the sky's scroll.  The last road IRQ sends the step's sprite table
+; (ready 1 -> 2), and IRQ A at the start of the next frame takes the rest
+; (ready 2 -> 0), so the road and the sprites change in the same frame.
+handover:
+        lda bufw
+        sta p_buf
+        lda eh
+        sta p_eh
+        ldx nent
+        stx p_n
+        lda YK - 1,x                    ; the top entry's first line
+        sta t0
+        clc
+        adc rtop
+        sec
+        sbc #1
+        sta p_line                      ; written during the line before it
+        lda #<HORIZON                   ; the sky's horizon at the road's top
+        sec
+        sbc t0
+        sta p_skyy
+        lda #>HORIZON
+        sbc #0
+        and #$0F
+        sta p_skyy + 1
+        lda skyx + 1
+        sta p_skyx
+        lda skyx + 2
+        and #$0F
+        sta p_skyx + 1
+        lda bufw
+        eor #1
+        sta bufw
+        lda #1
+        sta ready
+        rts
+
+; spt: the sprite table of buffer bufw.
+set_spt:
+        ldx bufw
+        lda buf_spr,x
+        sta spt + 1
+        lda #0
+        sta spt
+        rts
+
+; Before the IRQs start: one step's worth, taken at once.
+first_step:
+        lda #1
+        sta dt
+        jsr set_spt
+        jsr track
+        jsr regions
+        jsr compute
+        jsr car_sprite
+        jsr handover
+        jsr take
+        lda p_buf                       ; and its sprite table
+        tax
+        lda buf_spr,x
+        sta t0
+        VICX_P0_SET VICX_DMADESC + 1 * 32 + VICX_D_SRC + 1, VICX_STEP_1
+        lda t0
+        sta VICX_P0_DATA
+        lda #1
+        sta VICX_DMA_CMD
+        DMA_WAIT
+        lda #0
+        sta ready
+        rts
+
+.ifdef RACER_EARLY
+early:  sei
+        lda #$FF
+        sta $DD04
+        sta $DD05
+        lda #%00010001
+        sta $DD0E
+        ldy #4
+        ldx #0
+:       dex
+        bne :-
+        dey
+        bne :-
+        lda #0
+        sta $DD0E
+        sec
+        lda #$FF
+        sbc $DD05
+        sta $D7FF
+:       jmp :-
+.endif
+.ifdef RACER_STEP
+; Test build: steps 64-4095 (most of a lap): the most cycles a step took,
+; interrupts and all (CIA 2's timer A), / 256 as VICE's exit code (two PAL
+; frames: 153); with RACER_STEP=2, the steps that took three frames or more.
+step_start:
+        lda #$FF
+        sta $DD04
+        sta $DD05
+        lda #%00010001
+        sta $DD0E
+        rts
+step_end:
+        lda #0
+        sta $DD0E
+        lda #$FF
+        sec
+        sbc $DD05
+        ldx prof_n + 1                  ; (from step 64)
+        bne :+
+        ldx prof_n
+        cpx #64
+        bcc @cnt
+:       cmp prof_s
+        bcc :+
+        sta prof_s
+:       lda dt                          ; steps of three frames or more
+        cmp #3
+        bcc @cnt
+        inc prof_s + 1
+        bne @cnt
+        dec prof_s + 1
+@cnt:   inc prof_n
+        bne :+
+        inc prof_n + 1
+:       lda prof_n + 1
+        cmp #>4096
+        bne @no
+  .if RACER_STEP = 2
+        lda prof_s + 1
+  .else
+        lda prof_s
+  .endif
+        sta $D7FF
+@no:    rts
+.endif
+.ifdef RACER_PROF
+ptest:  ldy #4                          ; 4 * 256 * 5 = 5120 cycles
+        ldx #0
+:       dex
+        bne :-
+        dey
+        bne :-
+        rts
+.else
+ptest:  rts
+.endif
+.ifdef RACER_PROF
+; Test build: the cycles call RACER_PROF of the main loop takes (with
+; interrupts off, counted by CIA 2's timer A), averaged over 64 steps after
+; the first 64; VICE's exit code is the average / 128.
+prof_start:
+        sei
+        lda #$FF
+        sta $DD04
+        sta $DD05
+        lda #%00010001                  ; load, run continuously
+        sta $DD0E
+        rts
+prof_end:
+        lda #0
+        sta $DD0E                       ; stop
+        cli
+.ifdef RACER_PMAX
+        lda #$FF                        ; the most of steps 64-4095, / 256
+        sec
+        sbc $DD05
+        ldx prof_n + 1
+        bne :+
+        ldx prof_n
+        cpx #64
+        bcc @cnt
+:       cmp prof_s
+        bcc @cnt
+        sta prof_s
+@cnt:   inc prof_n
+        bne :+
+        inc prof_n + 1
+:       lda prof_n + 1
+        cmp #>4096
+        bne :+
+        lda prof_s
+        sta $D7FF
+:       rts
+.endif
+        lda prof_n
+        cmp #128
+        beq @skip                       ; (done)
+        inc prof_n
+        lda prof_n
+        cmp #65                         ; samples 65-128
+        bcc @skip
+        sec
+        lda #$FF
+        sbc $DD04
+        sta prof_t
+        lda #$FF
+        sbc $DD05
+        sta prof_t + 1
+.ifdef RACER_ONE
+        lda prof_n
+        cmp #100
+        bne :+
+        lda prof_t                      ; / 128
+        asl
+        lda prof_t + 1
+        rol
+        sta $D7FF
+:
+.endif
+        clc
+        lda prof_s
+        adc prof_t
+        sta prof_s
+        lda prof_s + 1
+        adc prof_t + 1
+        sta prof_s + 1
+        bcc :+
+        inc prof_s + 2
+:       lda prof_n
+        cmp #128
+        bcc @skip
+        asl prof_s + 1                  ; sum / 8192 = average / 128
+        lda prof_s + 2
+        rol
+        asl prof_s + 1
+        rol
+        asl prof_s + 1
+        rol
+        sta $D7FF
+@skip:  rts
+.endif
+
+.ifdef RACER_LOAD
+; Test build: the highest raster line a step's work ended on (halved), and
+; the steps that took three frames or more; after 600 steps, the exit code.
+load_line:
+        lda dt
+        cmp #3
+        bcc :+
+        inc load_slow
+:       lda $D011
+        asl
+        lda $D012
+        ror
+        cmp load_max
+        bcc :+
+        sta load_max
+:       inc load_n
+        bne :+
+        inc load_n + 1
+:       lda load_n + 1
+        cmp #>600
+        bne @no
+        lda load_n
+        cmp #<600
+        bne @no
+        lda load_slow
+        beq :+
+        clc
+        adc #200
+        bcc @out
+        lda #255
+        bne @out
+:       lda load_max
+@out:   sta $D7FF
+@no:    rts
+.endif
+
+; --- interrupts -------------------------------------------------------------------
+
+irq_on:
+        sei
+        lda #<irq_a
+        sta $FFFE
+        lda #>irq_a
+        sta $FFFF
+        lda #<300                       ; PAL: IRQ A in the border below the
+        ldx #$9B                        ; window, line 300
+        ldy late
+        bne :+
+        lda rtop                        ; NTSC (none below): above the window
+        sec
+        sbc #6
+        ldx #$1B
+:       sta ra_line
+        stx ra_d011
+        sta $D012
+        stx $D011
+        lda #$01
+        sta $D019
+        sta $D01A
+        lda #VICX_SLOT_6000 | VICX_SLOT_ON      ; window 1: the music
+        sta VICX_W1_SLOT
+        lda #0
+        sta mf
+        sta mf + 1
+        cli
+        rts
+
+nmi:    rti
+
+; A step's entries for the road IRQs (from IRQ A, or at the start).
+take:   ldx p_buf
+        lda buf_exl,x
+        sta ie_exl + 2
+        lda buf_exh,x
+        sta ie_exh + 2
+        lda buf_eyl,x
+        sta ie_eyl + 2
+        lda p_n
+        sta a_n
+        lda p_eh
+        sta a_eh
+        lda p_line
+        sta a_line
+        ldx #3
+:       lda p_skyx,x
+        sta a_skyx,x
+        dex
+        bpl :-
+        rts
+
+; IRQ A, six lines above the window: layer 1 off (the road starts lower),
+; the step waiting if its sprite table went out, the sky's scroll, a frame
+; of music; then the road's first IRQ.
+irq_a:
+        sta irq_sa
+        stx irq_sx
+        sty irq_sy
+        lda #$01
+        sta $D019
+        lda ctrl_sky
+        sta VICX_CTRL
+        lda #$1B                        ; (the road's first line is below 256)
+        sta $D011
+        lda late                        ; PAL: the step's sprite table now;
+        beq :+                          ; it is latched at line 0
+        jsr send
+:       lda ready
+        cmp #2
+        bne @same
+        jsr take
+        lda #0
+        sta ready
+@same:  lda #<(VICX_LAYER0 + VICX_L_SCROLLX)
+        sta VICX_P1_ADDRL
+        lda #>(VICX_LAYER0 + VICX_L_SCROLLX)
+        sta VICX_P1_ADDRM
+        lda #^(VICX_LAYER0 + VICX_L_SCROLLX) | VICX_STEP_1
+        sta VICX_P1_ADDRH
+        ldx #0
+:       lda a_skyx,x
+        sta VICX_P1_DATA
+        inx
+        cpx #4
+        bne :-
+        jsr music
+        lda a_line
+        sta $D012
+        lda #<irq_first
+        sta $FFFE
+        lda #>irq_first
+        sta $FFFF
+        lda irq_sa
+        ldx irq_sx
+        ldy irq_sy
+        rti
+
+; The road: an IRQ for each entry, on the line before it, writes scroll X
+; (2 bytes) and Y (the low byte) of layer 1 through port 1, and asks for
+; the next entry's line.  The first also turns layer 1 on.  About 90
+; cycles of each entry's 126 (63 a line); the main program runs in the
+; rest.
+irq_first:
+        sta irq_sa
+        stx irq_sx
+        lda ctrl_road
+        sta VICX_CTRL
+        lda #>(VICX_LAYER1 + VICX_L_SCROLLX)
+        sta VICX_P1_ADDRM
+        lda #^(VICX_LAYER1 + VICX_L_SCROLLX) | VICX_STEP_1
+        sta VICX_P1_ADDRH
+        lda #<irq_e
+        sta $FFFE
+        lda #>irq_e
+        sta $FFFF
+        lda a_line
+        sta nextl
+        ldx a_n
+        dex
+        jmp ie_put
+irq_e:  sta irq_sa
+        stx irq_sx
+        ldx eidx
+ie_put: lda #<(VICX_LAYER1 + VICX_L_SCROLLX)
+        sta VICX_P1_ADDRL
+ie_exl = *
+        lda EXL0,x
+        sta VICX_P1_DATA
+ie_exh = *
+        lda EXH0,x
+        sta VICX_P1_DATA
+ie_eyl = *
+        lda EYL0,x
+        sta VICX_P1_DATA
+        lda #$01
+        sta $D019
+        dex
+        bmi ie_last
+        stx eidx
+        lda nextl                       ; the next entry's line
+        clc
+        adc a_eh
+        sta nextl
+        sta $D012
+        bcc :+
+        lda #$9B                        ; (past line 255)
+        sta $D011
+:       lda irq_sa
+        ldx irq_sx
+        rti
+; After the last entry: a step waiting sends its sprite table (it is
+; latched at the start of the next frame, where IRQ A takes the rest);
+; then IRQ A.
+ie_last:
+        lda late                        ; NTSC: the table now, for line 0
+        bne :+
+        jsr send
+:       lda ra_d011
+        sta $D011
+        lda ra_line
+        sta $D012
+        lda #<irq_a
+        sta $FFFE
+        lda #>irq_a
+        sta $FFFF
+        lda irq_sa
+        ldx irq_sx
+        rti
+
+; (IRQ) A step waiting sends its sprite table, through port 1 and DMA
+; descriptor 1; IRQ A takes the rest of it.  Uses A, X.
+send:   lda ready
+        cmp #1
+        bne @no
+        lda VICX_DMA_CMD
+        bmi @no                         ; busy: next frame
+        lda #<(VICX_DMADESC + 1 * 32 + VICX_D_SRC + 1)
+        sta VICX_P1_ADDRL
+        lda #>(VICX_DMADESC + 1 * 32 + VICX_D_SRC + 1)
+        sta VICX_P1_ADDRM
+        lda #^(VICX_DMADESC + 1 * 32 + VICX_D_SRC + 1) | VICX_STEP_1
+        sta VICX_P1_ADDRH
+        ldx p_buf
+        lda buf_spr,x
+        sta VICX_P1_DATA
+        lda #1
+        sta VICX_DMA_CMD
+        lda #2
+        sta ready
+@no:    rts
+
+; One frame of the music (racer.mus, rendered by tools/sound/sidplay.py:
+; 32 bytes a frame) through window 1 at $6000, into the SID; it loops.
+music:  lda mf + 1
+        clc
+        adc #<(MUSIC >> 13)
+        sta VICX_W1_PAGEL
+        lda #>(MUSIC >> 13)
+        adc #0
+        sta VICX_W1_PAGEH
+        lda mf
+        lsr
+        lsr
+        lsr
+        clc
+        adc #$60
+        sta mptr + 1
+        lda mf
+        asl
+        asl
+        asl
+        asl
+        asl
+        sta mptr
+        ldy #24
+:       lda (mptr),y
+        sta $D400,y
+        dey
+        bpl :-
+        inc mf
+        bne :+
+        inc mf + 1
+        lda mf + 1
+        cmp #MUS_PAGES
+        bne :+
+        lda #0
+        sta mf + 1
+:       rts
+
+; --- the track ------------------------------------------------------------------
+
+; The segment the car is on (si), the camera's slope following the road's,
+; the push out of the curves, the sky's scroll.
+track:
+        lda pos1                        ; the 1 KB block in the lap
+        lsr
+        lsr
+        sta t0
+        lda pos2
+        and #3
+        asl
+        asl
+        asl
+        asl
+        asl
+        asl
+        ora t0
+        sta blk
+@find:  ldx si
+        inx
+        cpx #NSEG
+        bne :+
+        ldx #0                          ; the last segment: on until the lap ends
+        lda blk
+        ldy si
+        cmp seg_blk,y
+        bcs @found
+        stx si                          ; the lap has wrapped
+        jmp @find
+:       lda blk
+        cmp seg_blk,x
+        bcc @found
+        stx si
+        jmp @find
+@found:
+        ; the camera's slope: gcam += (slope * 256 - gcam) / 8, once a frame
+        ldx dt
+@cam:   ldy si
+        sec                             ; slope * 256 - gcam
+        lda #0
+        sbc gcam
+        sta t0
+        lda seg_g,y
+        sbc gcam + 1
+        sta t1
+        ldy #3
+:       lda t1
+        cmp #$80
+        ror t1
+        ror t0
+        dey
+        bne :-
+        clc
+        lda gcam
+        adc t0
+        sta gcam
+        lda gcam + 1
+        adc t1
+        sta gcam + 1
+        dex
+        bne @cam
+        ; the push out of the curve: (curve * speed) / 128, a frame
+        ldy si
+        lda seg_c,y
+        sta mA
+        ldx #0
+        cmp #$80
+        bcc :+
+        dex
+:       stx mA + 1
+        lda spdh
+        sta mB
+        lda #0
+        sta mB + 1
+        jsr mul16
+        lda mR                          ; / 64
+        sta t0
+        lda mR + 1
+        ldx #7
+:       cmp #$80
+        ror
+        ror t0
+        dex
+        bne :-
+        sta cent + 1
+        lda t0
+        sta cent
+        ; the sky: scroll X += curve * speed / 8 a frame (8.8, 16.8 total)
+        ldx dt
+:       lda mR
+        sta t0
+        lda mR + 1
+        sta t1
+        ldy #3
+:       lda t1
+        cmp #$80
+        ror t1
+        ror t0
+        dey
+        bne :-
+        clc
+        lda skyx
+        adc t0
+        sta skyx
+        lda skyx + 1
+        adc t1
+        sta skyx + 1
+        lda t1
+        and #$80
+        beq :+
+        lda #$FF
+:       adc skyx + 2
+        sta skyx + 2
+        dex
+        bne :---
+        ; the stage: the lap's quarter
+        lda pos2
+        and #3
+        cmp stage
+        beq :+
+        jsr checkpoint
+:       rts
+
+; The regions in view, from the car out: for each, where it ends (a depth
+; row: RB, 0 for the last), its depth step an entry (RK), its curve's
+; second difference (RC, for scroll X: the negated curve) and the change
+; of scroll X's first difference where it starts (RD: the car's place
+; across the road moves the road's centre in proportion to the depth row).
+regions:
+        ; plat15 = plat * 1.5
+        lda plath
+        cmp #$80
+        lda plath
+        ror
+        sta t1
+        lda platl
+        ror
+        clc
+        adc platl
+        sta plat15
+        lda t1
+        adc plath
+        sta plat15 + 1
+        lda #0
+        sta vlat
+        sta vlat + 1
+        sta far
+        ; zb: the distance to the end of segment si
+        ldx si
+        jsr next_seg                    ; Y: the next
+        lda seg_blk,y
+        sec
+        sbc blk
+        sta t2                          ; whole blocks to its start
+        cmp #32
+        bcc :+
+        inc far
+:       lda pos1
+        and #3
+        sta t0
+        lda t2
+        asl
+        asl
+        sta t1
+        sec
+        lda #0
+        sbc pos0
+        sta zb
+        lda t1
+        sbc t0
+        sta zb + 1
+        stx t3                          ; t3: the segment
+        ldx #0                          ; X: the region
+@reg:   ldy t3
+        ; the depth step: the slope against the camera's, from ktab; times eh
+        lda seg_g,y
+        sec
+        sbc gcam + 1
+        bvc :+
+        eor #$80                        ; (overflowed: the sign is wrong)
+:       bmi @neg
+        cmp #32
+        bcc @sl
+        lda #31
+        bne @sl
+@neg:   cmp #<-32
+        bcs @sl
+        lda #<-32
+@sl:    clc
+        adc #32
+        tay
+        lda ktab_lo,y
+        sta mB
+        lda ktab_hi,y
+        sta mB + 1
+        lda eh                          ; times the entry's lines
+        cmp #2
+        bcc @k1
+        lda mB
+        sta t0
+        lda mB + 1
+        sta t1
+        asl mB
+        rol mB + 1
+        lda eh
+        cmp #3
+        bne @k1
+        clc
+        lda mB
+        adc t0
+        sta mB
+        lda mB + 1
+        adc t1
+        sta mB + 1
+@k1:    lda mB
+        sta RKL,x
+        lda mB + 1
+        sta RKH,x
+        ; the lateral term: vlat = -(plat15 * step) / 256
+        lda plat15
+        sta mA
+        lda plat15 + 1
+        sta mA + 1
+        stx t2
+        jsr mul16
+        ldx t2
+        sec
+        lda #0
+        sbc mR + 1
+        sta t0
+        lda #0
+        sbc mR + 2
+        sta t1
+        sec                             ; RD = vlat - the last vlat
+        lda t0
+        sbc vlat
+        sta RDL,x
+        lda t1
+        sbc vlat + 1
+        sta RDH,x
+        lda t0
+        sta vlat
+        lda t1
+        sta vlat + 1
+        ; the curve: -c, sign-extended; a quarter with one-line entries
+        ldy t3
+        lda #0
+        sec
+        sbc seg_c,y
+        sta t0
+        ldy #0
+        cmp #$80
+        bcc :+
+        dey
+:       sty t1
+        lda eh
+        cmp #2
+        beq @c2
+        lda t0                          ; c / 4
+        sta t2
+        lda t1
+        sta t3
+        cmp #$80
+        ror t3
+        ror t2
+        lda t3
+        cmp #$80
+        ror t3
+        ror t2
+        lda eh
+        cmp #1
+        bne :+
+        lda t2
+        sta t0
+        lda t3
+        sta t1
+        jmp @c2
+:       asl t0                          ; 3: c * 2 + c / 4
+        rol t1
+        clc
+        lda t0
+        adc t2
+        sta t0
+        lda t1
+        adc t3
+        sta t1
+@c2:    lda t0
+        sta RCL,x
+        lda t1
+        sta RCH,x
+        ; where it ends
+        lda far
+        bne @last
+        cpx #NREG - 1
+        beq @last
+        stx t2
+        jsr recip
+        ldx t2
+        cmp #4                          ; beyond depth row 4: the horizon
+        bcc @last
+        sta RB,x
+        inx
+        ; the next segment; zb += its length
+        stx t2
+        ldx t3
+        jsr next_seg
+        sty t3
+        tya
+        tax
+        jsr next_seg
+        lda seg_blk,y
+        sec
+        sbc seg_blk,x                   ; its length in blocks (mod 256)
+        ldx t2
+        asl
+        asl
+        bcs @farn
+        clc
+        adc zb + 1
+        bcs @farn
+        bmi @farn
+        sta zb + 1
+        jmp @reg
+@farn:  inc far
+        jmp @reg
+@last:  lda #0
+        sta RB,x
+        rts
+
+; Y = the segment after segment X.
+next_seg:
+        txa
+        tay
+        iny
+        cpy #NSEG
+        bne :+
+        ldy #0
+:       rts
+
+; --- the road: computing the entries -------------------------------------------
+
+; Entries from the bottom of the window up, into buffer bufw: the depth row
+; r goes from 160 down by each region's step until it passes 0 (the
+; horizon) or the entries run out; scroll X starts where the car's place
+; puts the road's centre and bends with each region's curve.  About 140
+; cycles an entry.
+compute:
+        ldx bufw
+        lda #0
+        sta bx_exl
+        sta bx_exh
+        sta bx_eyl
+        lda buf_exl,x
+        sta bx_exl + 1
+        lda buf_exh,x
+        sta bx_exh + 1
+        lda buf_eyl,x
+        sta bx_eyl + 1
+        lda buf_exl,x
+        sta @exl + 2
+        lda buf_exh,x
+        sta @exh + 2
+        lda buf_eyl,x
+        sta @eyl + 2
+        lda #>STR
+        sta @strp + 2
+        lda #1
+        sta stron
+        ; scroll X at the bottom: 320 + plat * 240 / 256
+        lda platl
+        sta mA
+        lda plath
+        sta mA + 1
+        lda #240
+        sta mB
+        lda #0
+        sta mB + 1
+        jsr mul16
+        clc
+        lda mR + 1
+        adc #<320
+        sta sxl
+        lda mR + 2
+        adc #>320
+        sta sxh
+        lda #$80
+        sta sxf
+        lda #0
+        sta rl
+        sta ndxl
+        sta ndxh
+        sta ri
+        lda #ROW_BOT
+        sta rh
+        lda #255
+        sta rbn
+        ldx #0
+@ent:   lda rh
+        cmp rbn
+        bcs :+
+        jmp @newreg
+:       tay
+        sbc YK,x                        ; scroll Y: row r on the entry's line
+@eyl:   sta EYL0,x
+        lda zl,y                        ; the stripe: bit 6 of the depth plus
+        adc pos0                        ; the car's place
+        tay
+        lda sxh
+        cmp #3
+        bcs @clamp
+@strp:  lda STR,y
+        ora sxh
+@exh:   sta EXH0,x
+        lda sxl
+@exl:   sta EXL0,x
+@cl_ok:
+        sec                             ; r -= the region's step
+        lda rl
+@kl:    sbc #0
+        sta rl
+        lda rh
+@kh:    sbc #0
+        sta rh
+        bcc @end
+        clc                             ; the curve: dx += c
+        lda ndxl
+@cl:    adc #0
+        sta ndxl
+        lda ndxh
+@ch:    adc #0
+        sta ndxh
+        tay                             ; scroll X += dx
+        clc
+        lda sxf
+        adc ndxl
+        sta sxf
+        tya
+        bmi @neg
+        adc sxl
+        sta sxl
+        bcc @nx
+        inc sxh
+        bcs @nx
+@neg:   adc sxl
+        sta sxl
+        bcs @nx
+        dec sxh
+@nx:    inx
+        cpx nemax
+        bcc @ent
+@end:   stx nent
+        rts
+@clamp: lda sxh                         ; (scroll X 0-640: the road in sight)
+        bmi :+                          ; left of 0
+        lda #$80
+        sta t0
+        lda #2
+        bne :++
+:       lda #0
+        sta t0
+:       sta t1
+        lda STR,y
+        ldy @strp + 2
+        cpy #>STR
+        beq :+
+        lda #0
+:       ora t1
+        jsr @sto
+        jmp @cl_ok
+@sto:   pha
+        lda @exh + 2
+        sta @sx1 + 2
+        lda @exl + 2
+        sta @sx2 + 2
+        pla
+@sx1:   sta EXH0,x
+        lda t0
+@sx2:   sta EXL0,x
+        rts
+@newreg:
+        lda stron                       ; the stripes' end, or a region's?
+        beq @real
+        lda rh
+        cmp #SCUT
+        bcs @real
+        lda #0
+        sta stron
+        lda #>STR0
+        sta @strp + 2
+        lda rbreal
+        sta rbn
+        jmp @ent
+@real:  ldy ri
+        clc
+        lda ndxl
+        adc RDL,y
+        sta ndxl
+        lda ndxh
+        adc RDH,y
+        sta ndxh
+        lda RKL,y
+        sta @kl + 1
+        lda RKH,y
+        sta @kh + 1
+        lda RCL,y
+        sta @cl + 1
+        lda RCH,y
+        sta @ch + 1
+        lda RB,y
+        sta rbreal
+        inc ri
+        ldy stron                       ; with stripes, stop at SCUT as well
+        beq :+
+        cmp #SCUT
+        bcs :+
+        lda #SCUT
+:       sta rbn
+        jmp @ent
+
+; --- maths: the maths unit where the build has it -----------------------------------
+
+; mR = mA (signed) * mB (unsigned, under 32768).  Uses A, Y.
+mul16:  lda has_math
+        beq @soft
+        lda mA
+        sta VICX_MATH_AL
+        lda mA + 1
+        sta VICX_MATH_AH
+        lda mB
+        sta VICX_MATH_BL
+        lda mB + 1
+        sta VICX_MATH_BH
+        lda #VICX_MATH_MULS
+        sta VICX_MATH_OP
+:       lda VICX_MATH_OP
+        bmi :-
+        lda VICX_MATH_R0
+        sta mR
+        lda VICX_MATH_R1
+        sta mR + 1
+        lda VICX_MATH_R2
+        sta mR + 2
+        lda VICX_MATH_R3
+        sta mR + 3
+        rts
+@soft:  lda mA + 1
+        sta sv                          ; the sign
+        bpl :+
+        sec
+        lda #0
+        sbc mA
+        sta mA
+        lda #0
+        sbc mA + 1
+        sta mA + 1
+:       lda #0
+        sta mR + 2
+        sta mR + 3
+        ldy #16
+@bit:   lsr mB + 1
+        ror mB
+        bcc :+
+        clc
+        lda mR + 2
+        adc mA
+        sta mR + 2
+        lda mR + 3
+        adc mA + 1
+        sta mR + 3
+:       ror mR + 3
+        ror mR + 2
+        ror mR + 1
+        ror mR
+        dey
+        bne @bit
+        lda sv
+        bpl :+
+        sec
+        ldy #0
+        lda #0
+        sbc mR
+        sta mR
+        lda #0
+        sbc mR + 1
+        sta mR + 1
+        lda #0
+        sbc mR + 2
+        sta mR + 2
+        lda #0
+        sbc mR + 3
+        sta mR + 3
+:       rts
+
+; A = the depth row of distance zb: 65535 / zb, at most 255.
+recip:  lda has_math
+        beq @soft
+        lda #$FF
+        sta VICX_MATH_AL
+        sta VICX_MATH_AH
+        lda zb
+        sta VICX_MATH_BL
+        lda zb + 1
+        sta VICX_MATH_BH
+        lda #VICX_MATH_DIVU
+        sta VICX_MATH_OP
+:       lda VICX_MATH_OP
+        bmi :-
+        lda VICX_MATH_QUOT + 1
+        bne @max
+        lda VICX_MATH_QUOT
+        rts
+@max:   lda #255
+        rts
+@soft:  lda zb + 1                      ; under 256: the nearest
+        beq @max
+        cmp #$10
+        bcs @far
+        sta t0                          ; under 4096: rn[zb / 16]
+        lda zb
+        lsr t0
+        ror
+        lsr t0
+        ror
+        lsr t0
+        ror
+        lsr t0
+        ror
+        tay
+        lda rn,y
+        rts
+@far:   lda zb                          ; rf[zb / 128]
+        asl
+        lda zb + 1
+        rol
+        tay
+        lda rf,y
+        rts
+
+rand:   lda seed                        ; an 8-bit LFSR
+        asl
+        bcc :+
+        eor #$1D
+:       sta seed
+        rts
+
+; --- the player ---------------------------------------------------------------------
+
+; One frame: speed, steering, the push out of the curve, the place on the
+; track; the rival cars drive on.
+physics:
+        lda crash
+        beq @drive
+        dec crash
+        lda spdh                        ; spinning: slowing down
+        lsr
+        lsr
+        lsr
+        sta t0
+        sec
+        lda spdl
+        sbc #40
+        sta spdl
+        lda spdh
+        sbc t0
+        sta spdh
+        bcc :+
+        jmp @move
+:
+        lda #0
+        sta spdl
+        sta spdh
+        jmp @move
+@drive: lda joy
+        and #JOY_FIRE | JOY_UP
+        beq @noacc
+        ldy spdh
+        clc
+        lda spdl
+        adc acc_tab,y
+        sta spdl
+        bcc @lim
+        inc spdh
+        bne @lim
+@noacc: lda joy
+        and #JOY_DOWN
+        beq :+
+        lda #90                         ; braking
+        bne @sub
+:       lda #8                          ; rolling
+@sub:   sta t0
+        sec
+        lda spdl
+        sbc t0
+        sta spdl
+        bcs @lim
+        lda spdh
+        beq :+
+        dec spdh
+        bne @lim
+        beq @lim
+:       lda #0
+        sta spdl
+@lim:   lda spdh                        ; not past the top speed
+        cmp #>MAXSPD
+        bcc :+
+        lda #>MAXSPD
+        sta spdh
+        lda #0
+        sta spdl
+:       ; off the road (on the grass): slower
+        lda plath
+        bpl :+
+        sec
+        lda #0
+        sbc platl
+        sta t0
+        lda #0
+        sbc plath
+        sta t1
+        jmp @chk
+:       lda platl
+        sta t0
+        lda plath
+        sta t1
+@chk:   lda t0
+        cmp #<300
+        lda t1
+        sbc #>300
+        bcc @steer
+        lda spdh
+        cmp #9
+        bcc @steer
+        sec
+        lda spdl
+        sbc #100
+        sta spdl
+        bcs @steer
+        dec spdh
+@steer: lda spdh                        ; steering: faster at speed
+        beq @push
+        lsr
+        lsr
+        lsr
+        clc
+        adc #3
+        sta t0
+        lda joy
+        and #JOY_LEFT
+        beq :+
+        sec
+        lda platl
+        sbc t0
+        sta platl
+        bcs :+
+        dec plath
+:       lda joy
+        and #JOY_RIGHT
+        beq @push
+        clc
+        lda platl
+        adc t0
+        sta platl
+        bcc @push
+        inc plath
+@push:  sec                             ; the curve pushes the car out
+        lda platl
+        sbc cent
+        sta platl
+        lda plath
+        sbc cent + 1
+        sta plath
+        bmi @negc                       ; at most 600 either side
+        lda platl
+        cmp #<601
+        lda plath
+        sbc #>601
+        bcc @move
+        lda #<600
+        sta platl
+        lda #>600
+        sta plath
+        jmp @move
+@negc:  lda platl
+        cmp #<-600
+        lda plath
+        sbc #>-600
+        bcs @move
+        lda #<-600
+        sta platl
+        lda #>-600
+        sta plath
+@move:  clc                             ; along the track
+        lda posf
+        adc spdl
+        sta posf
+        lda pos0
+        adc spdh
+        sta pos0
+        bcc :+
+        inc pos1
+        bne :+
+        inc pos2
+:       ldx #NRIV - 1                   ; the rivals
+:       clc
+        lda o_zf,x
+        adc o_spdl,x
+        sta o_zf,x
+        lda o_z0,x
+        adc o_spdh,x
+        sta o_z0,x
+        bcc :+
+        inc o_z1,x
+        bne :+
+        inc o_z2,x
+:       dex
+        bpl :--
+        lda hit_t
+        beq :+
+        dec hit_t
+:       ; the clock: a second every fps_sec frames, while playing
+        lda state
+        cmp #ST_PLAY
+        bne @nt
+        inc tfr
+        lda tfr
+        cmp fps_sec
+        bcc @nt
+        lda #0
+        sta tfr
+        lda tsec
+        beq @nt
+        dec tsec
+@nt:    rts
+
+; --- the game -------------------------------------------------------------------------
+
+; The demo: the autopilot drives, PRESS FIRE flashes.
+new_demo:
+        lda #ST_DEMO
+        sta state
+        jsr reset_run
+        lda #<msg_fire
+        ldx #>msg_fire
+        jmp message
+
+new_game:
+        lda #ST_PLAY
+        sta state
+        jsr reset_run
+        lda #60
+        sta tsec
+        lda #<msg_go
+        ldx #>msg_go
+        jmp message
+
+; Back to the start of the course, the first stage's colours, the rivals
+; spread ahead, no roadside objects yet.
+reset_run:
+        lda #0
+        sta posf
+        sta pos0
+        sta pos1
+        sta pos2
+        sta spdl
+        sta spdh
+        sta platl
+        sta plath
+        sta si
+        sta gcam
+        sta gcam + 1
+        sta crash
+        sta hit_t
+        sta tfr
+        sta stage
+        sta skyx
+        sta skyx + 1
+        sta skyx + 2
+        sta score
+        sta score + 1
+        sta msg_t
+        sta fade_t
+        sta tgt
+        sta tgt + 1
+        lda #1
+        sta tlane
+        lda #0
+        sta scen_si
+        XRAM_TO_VRAM PAL, VICX_PALETTE + 16 * 4, 96 * 4
+        ldx #NOBJ - 1
+:       lda #0
+        sta o_act,x
+        lda #$FF
+        sta o_size,x
+        dex
+        bpl :-
+        ldx #NRIV - 1
+:       stx ob
+        txa                             ; 3000 + 6144 i ahead
+        asl
+        asl
+        asl
+        sta t0
+        asl
+        clc
+        adc t0
+        sta t0
+        lda #<3000
+        sta o_z0,x
+        lda t0
+        clc
+        adc #>3000
+        sta o_z1,x
+        lda #0
+        sta o_z2,x
+        jsr rival
+        ldx ob
+        dex
+        bpl :-
+        lda #<4096                      ; the first roadside objects
+        sta scen_z
+        lda #>4096
+        sta scen_z + 1
+        lda #0
+        sta scen_z + 2
+        rts
+
+; Rival X: a lane, a speed, its kind and colour.
+rival:  lda #0
+        sta o_vis,x
+        lda #1
+        sta o_act,x
+        lda #OT_CAR
+        sta o_kind,x
+        jsr rand
+        and #3
+        cmp #3
+        bne :+
+        lda #1
+:       tay
+        lda lane_lo,y
+        sta o_latl,x
+        lda lane_hi,y
+        sta o_lath,x
+        jsr rand
+        and #7
+        clc
+        adc #11                         ; 11-18 units a frame
+        sta o_spdh,x
+        jsr rand
+        sta o_spdl,x
+        jsr rand
+        and #3
+        cmp #3
+        bne :+
+        lda #0
+:       clc
+        adc #8                          ; banks 8-10
+        sta o_bank,x
+        lda #0
+        sta o_flip,x
+        sta o_zf,x
+        lda #$FF
+        sta o_size,x
+        rts
+
+; A new lap quarter: CHECKPOINT, time, and the next stage's colours.
+checkpoint:
+        sta stage
+        lda state
+        cmp #ST_PLAY
+        bne :+
+        lda tsec
+        clc
+        adc #35
+        cmp #100
+        bcc :+
+        lda #99
+:       sta tsec
+        lda #<msg_check
+        ldx #>msg_check
+        jsr message
+        lda #16                         ; fade from the last stage's colours
+        sta fade_t
+        lda stage
+        sec
+        sbc #1
+        and #3
+        sta fade_s
+        rts
+
+; Each step: the fade, one of 16 palette copies from XRAM.
+fade:   lda fade_t
+        bne :+
+        jmp fade_no
+:
+        dec fade_t
+        lda #16                         ; step 1-16 of stage fade_s's 16
+        sec
+        sbc fade_t
+        cmp #16
+        bcc :+
+        lda #15
+:       sta t0
+        lda fade_s                      ; FADE + (fade_s * 16 + step) * 384
+        asl
+        asl
+        asl
+        asl
+        ora t0
+        sta mA
+        lda #0
+        sta mA + 1
+        lda #<384
+        sta mB
+        lda #>384
+        sta mB + 1
+        jsr mul16
+        DMA_WAIT
+        VICX_P0_SET VICX_DMADESC + VICX_D_SRC, VICX_STEP_1
+        clc
+        lda mR
+        adc #<FADE
+        sta VICX_P0_DATA
+        lda mR + 1
+        adc #>FADE
+        sta VICX_P0_DATA
+        lda mR + 2
+        adc #^FADE
+        sta VICX_P0_DATA
+        lda #0
+        sta VICX_P0_DATA
+        VICX_P0_SET VICX_DMADESC, VICX_STEP_1
+        lda #VICX_DMA_COPY
+        sta VICX_P0_DATA
+        lda #VICX_DMA_SRC_XRAM | VICX_DMA_DST_VRAM
+        sta VICX_P0_DATA
+        VICX_P0_SET VICX_DMADESC + VICX_D_DST, VICX_STEP_1
+        lda #<(VICX_PALETTE + 64)
+        sta VICX_P0_DATA
+        lda #>(VICX_PALETTE + 64)
+        sta VICX_P0_DATA
+        lda #^(VICX_PALETTE + 64)
+        sta VICX_P0_DATA
+        lda #0
+        sta VICX_P0_DATA
+        lda #<384
+        sta VICX_P0_DATA
+        lda #>384
+        sta VICX_P0_DATA
+        VICX_P0_SET VICX_DMADESC + VICX_D_NEXT, VICX_STEP_1
+        lda #VICX_DMA_NONE
+        sta VICX_P0_DATA
+        lda #0
+        sta VICX_DMA_CMD
+fade_no:
+        rts
+
+; Show message A/X (16 screen codes) for a while.
+message:
+        sta pp
+        stx pp + 1
+        ldy #15
+:       lda (pp),y
+        sta HUDTXT + S_MSG * 8,y
+        dey
+        bpl :-
+        lda #100
+        sta msg_t
+        rts
+
+; The state: the clock, TIME UP, the demo's fire to start.
+state_run:
+        lda state
+        cmp #ST_PLAY
+        bne @nplay
+.ifdef RACER_PLAY
+        jsr pilot
+.endif
+        lda tsec
+        bne @msg
+        lda #ST_OVER
+        sta state
+        lda #0
+        sta state_t
+        lda #<msg_over
+        ldx #>msg_over
+        jsr message
+        jmp @msg
+@nplay: cmp #ST_OVER
+        bne @demo
+        lda #0                          ; nothing pressed: coasting to a stop
+        sta joy
+        lda state_t
+        clc
+        adc dt
+        sta state_t
+        cmp #200
+        bcc @msg
+        jsr new_demo
+        jmp @msg
+@demo:  lda stk                         ; fire: a game
+        and #JOY_FIRE
+        beq :+
+        lda fire_prev
+        bne :+
+        jsr new_game
+        jmp @msg
+:       jsr pilot
+        lda msg_t                       ; PRESS FIRE again and again
+        bne @msg
+        lda #<msg_fire
+        ldx #>msg_fire
+        jsr message
+@msg:   lda stk
+        and #JOY_FIRE
+        sta fire_prev
+        lda msg_t                       ; the message: on, blinking at the end
+        beq @off
+        sec
+        sbc dt
+        bcs :+
+        lda #0
+:       sta msg_t
+        cmp #24
+        bcs @on
+        and #4
+        beq @off
+@on:    lda #VICX_S_ON
+        bne :+
+@off:   lda #0
+:       ldy #S_MSG * 8 + VICX_S_YH
+        sta (spt),y
+        ldy #(S_MSG + 1) * 8 + VICX_S_YH
+        sta (spt),y
+        rts
+
+; The autopilot (the demo; RACER_PLAY): full speed, and into the lane with
+; the most room ahead.
+pilot:  lda #JOY_FIRE
+        sta joy
+        lda #0                          ; room in each lane: the nearest car
+        sta t0
+        lda #$FF
+        sta room
+        sta room + 1
+        sta room + 2
+        ldx #NRIV - 1
+@car:   lda o_act,x
+        beq @nc
+        sec
+        lda o_z0,x
+        sbc pos0
+        lda o_z1,x
+        sbc pos1
+        sta t1
+        lda o_z2,x
+        sbc pos2
+        bne @nc                         ; behind, or far
+        lda t1
+        cmp #$40                        ; 16384 at most
+        bcs @nc
+        ldy #2                          ; its lane
+        lda o_lath,x
+        bmi :+
+        lda o_latl,x
+        bne @ln
+        dey
+        bne @ln
+:       ldy #0
+@ln:    lda t1
+        cmp room,y
+        bcs @nc
+        sta room,y
+@nc:    dex
+        bpl @car
+        ldy tlane                       ; stay, unless another has more room
+        lda room,y
+        cmp #$18
+        bcs @keep
+        ldx #2
+:       lda room,x
+        cmp room,y
+        bcc :+
+        beq :+
+        txa
+        tay
+:       dex
+        bpl :--
+        sty tlane
+@keep:  ldy tlane
+        lda lane_lo,y                   ; steer to the lane, against the
+        sec                             ; push of the curve
+        sbc platl
+        sta t0
+        lda lane_hi,y
+        sbc plath
+        bmi @left
+        bne @right
+        lda t0
+        cmp #12
+        bcc @done
+@right: lda joy
+        ora #JOY_RIGHT
+        sta joy
+        rts
+@left:  cmp #$FF
+        bne :+
+        lda t0
+        cmp #<-12
+        bcs @done
+:       lda joy
+        ora #JOY_LEFT
+        sta joy
+@done:  rts
+
+; The sticks: port 2, and the keys W A S D and space.
+sticks:
+.ifdef RACER_PLAY
+        lda #0
+.else
+        lda $DC00
+        eor #$FF
+        and #$1F
+.endif
+        sta stk
+        lda #$FF
+        sta $DC02
+        lda #$FD                        ; column 1: W (bit 1) A (2) S (5)
+        sta $DC00
+        lda $DC01
+        eor #$FF
+        sta t0
+        lda #$FB                        ; column 2: D (bit 2)
+        sta $DC00
+        lda $DC01
+        eor #$FF
+        sta t1
+        lda #$7F                        ; column 7: space (bit 4)
+        sta $DC00
+        lda $DC01
+        eor #$FF
+        sta t2
+        lda #0
+        sta $DC02
+.ifndef RACER_PLAY
+        lda t0
+        and #$02
+        beq :+
+        lda stk
+        ora #JOY_UP
+        sta stk
+:       lda t0
+        and #$04
+        beq :+
+        lda stk
+        ora #JOY_LEFT
+        sta stk
+:       lda t0
+        and #$20
+        beq :+
+        lda stk
+        ora #JOY_DOWN
+        sta stk
+:       lda t1
+        and #$04
+        beq :+
+        lda stk
+        ora #JOY_RIGHT
+        sta stk
+:       lda t2
+        and #$10
+        beq :+
+        lda stk
+        ora #JOY_FIRE
+        sta stk
+:
+.endif
+        lda stk
+        sta joy
+        rts
+
+; --- collisions ------------------------------------------------------------------------
+
+; The collision list of the frame just shown: the car's entries against an
+; object's.  A rival: the car bounces off it, slower; a roadside object:
+; a spin.
+collide:
+        lda hit_t
+        bne @no
+        VICX_P0_SET VICX_COLLIST, VICX_STEP_1
+        lda VICX_P0_DATA
+        beq @no
+        sta t0
+@pair:  lda VICX_P0_DATA
+        tax
+        lda VICX_P0_DATA
+        cpx #S_CAR
+        beq @car
+        cpx #S_CAR + 1
+        bne @nx
+@car:   sec
+        sbc #S_OBJ
+        bcc @nx
+        cmp #NOBJ
+        bcs @nx
+        tay
+        ldx ent_obj,y
+        jmp hit
+@nx:    dec t0
+        bne @pair
+@no:    rts
+
+; Hit object X.
+hit:    lda #25
+        sta hit_t
+        lda o_kind,x
+        cmp #OT_CAR
+        bne @scen
+        lsr spdh                        ; half speed, and away from it
+        ror spdl
+        lda #48
+        sta t0
+        lda #0
+        sta t1
+        lda platl
+        cmp o_latl,x
+        lda plath
+        sbc o_lath,x
+        bvc :+
+        eor #$80
+:       bpl :+
+        lda #<-48
+        sta t0
+        lda #$FF
+        sta t1
+:       clc
+        lda platl
+        adc t0
+        sta platl
+        lda plath
+        adc t1
+        sta plath
+        lda o_spdh,x                    ; and it goes faster
+        cmp #20
+        bcs :+
+        adc #3
+        sta o_spdh,x
+:       rts
+@scen:  lsr spdh                        ; a quarter of the speed, a spin
+        ror spdl
+        lsr spdh
+        ror spdl
+        lda #50
+        sta crash
+        sta hit_t
+        lda #0                          ; back onto the kerb
+        sta t0
+        lda #<280
+        ldx #>280
+        ldy plath
+        bpl :+
+        lda #<-280
+        ldx #>-280
+:       sta platl
+        stx plath
+        rts
+
+; --- objects ------------------------------------------------------------------------------
+
+; Rivals that fell behind come again far ahead; roadside objects appear
+; ahead and go when passed.  Each object in view: its depth row, the entry
+; it stands on, its place across, its size (a new size is copied to its
+; spare slot); then the sprite table, nearest first.
+objects:
+        PCALL spawn, 13
+        lda #0
+        sta nvis
+        sta nload
+        ldx #NOBJ - 1
+@obj:   stx ob
+        lda o_act,x
+        bne :+
+        jmp @next
+:       sec                             ; rel = z - pos
+        lda o_z0,x
+        sbc pos0
+        sta zb
+        lda o_z1,x
+        sbc pos1
+        sta zb + 1
+        lda o_z2,x
+        sbc pos2
+        beq @ahead
+        cmp #$FF
+        bne @far
+        cpx #NRIV                       ; behind
+        bcs @free
+        lda zb + 1                      ; a rival 4096 behind: far ahead again
+        cmp #$F0
+        bcs @hidden
+        jsr ahead
+        jmp @hidden
+@free:  lda #0
+        sta o_act,x
+        beq @hidden
+@far:   cpx #NRIV                       ; a rival far ahead: hidden
+        bcc @hidden
+        bcs @free
+@ahead: lda zb + 1
+        cmp #>ZFAR
+        bcs @hidden
+        lda zb
+        cmp #<ZNEAR
+        lda zb + 1
+        sbc #>ZNEAR
+        bcs :+
+        cpx #NRIV                       ; passed
+        bcs @free
+        bcc @hidden
+:       lda o_vis,x                     ; far and shown: every other step,
+        beq @proj                       ; and not after a slow step
+        lda o_rr,x
+        cmp #64
+        bcs @proj
+        lda dt
+        cmp #3
+        bcs @keep
+        txa
+        eor frame_c
+        and #1
+        bne @proj
+@keep:
+        lda zb                          ; (where it is, for the order)
+        sta o_rel0,x
+        lda zb + 1
+        sta o_rel1,x
+        jmp @vis
+@proj:  PCALL project, 15
+        bcs @hidden
+        lda #1
+        sta o_vis,x
+@vis:   jmp @next                       ; (in view: o_vis)
+@hidden:
+        ldx ob
+        lda #$FF
+        sta o_size,x
+        lda #0
+        sta o_vis,x
+@next:  ldx ob
+        dex
+        bmi :+
+        jmp @obj
+:
+        ; the list: last step's order first, then the new ones, so that
+        ; the sort has little to do
+        lda #0
+        sta nvis
+        ldx #NOBJ - 1
+:       sta o_in,x
+        dex
+        bpl :-
+        ldy #0
+@old:   cpy lastn
+        bcs @new
+        ldx order,y
+        lda o_vis,x
+        beq :+
+        jsr @app
+:       iny
+        bne @old
+@new:   ldx #NOBJ - 1
+:       lda o_vis,x
+        beq :+
+        lda o_in,x
+        bne :+
+        jsr @app
+:       dex
+        bpl :--
+        jmp @sort
+@app:   lda #1                          ; append X
+        sta o_in,x
+        txa
+        stx t0
+        ldx nvis
+        sta vis,x
+        inc nvis
+        ldx t0
+        rts
+@sort:  ; nearest first: an insertion sort on the distance
+        ldx #1
+@ins:   cpx nvis
+        bcs @sorted
+        lda vis,x
+        sta t0
+        txa
+        tay
+@sh:    cpy #0
+        beq @put
+        lda vis - 1,y
+        sta t1
+        stx t2
+        tax
+        lda o_rel0,x
+        sta gp
+        lda o_rel1,x
+        sta gp + 1
+        ldx t0
+        lda o_rel0,x                    ; rel(t0) - rel(t1)
+        cmp gp
+        lda o_rel1,x
+        sbc gp + 1
+        ldx t2
+        bcs @put                        ; the one before is nearer
+        lda t1
+        sta vis,y
+        dey
+        jmp @sh
+@put:   lda t0
+        sta vis,y
+        inx
+        bne @ins
+@sorted:
+        ldx nvis                        ; the order, for the next step
+        stx lastn
+        dex
+        bmi :++
+:       lda vis,x
+        sta order,x
+        dex
+        bpl :-
+:
+        ; the table: entries S_OBJ on
+        ldy #0
+@ent:   cpy nvis
+        bcs @offs
+        sty t3
+        ldx vis,y
+        txa
+        sta ent_obj,y
+        tya                             ; ptr = the table + (S_OBJ + y) * 8
+        asl
+        asl
+        asl
+        clc
+        adc #S_OBJ * 8
+        sta ptr
+        lda spt + 1
+        sta ptr + 1
+        ldy #0
+        lda o_xl,x
+        sta (ptr),y
+        iny
+        lda o_xh,x
+        and #3
+        ora o_code,x
+        ora o_flip,x
+        sta (ptr),y
+        iny
+        lda o_yl,x
+        sta (ptr),y
+        iny
+        lda o_yh,x
+        and #3
+        ora #VICX_S_ON
+        ora o_grp,x
+        sta (ptr),y
+        iny
+        lda o_pl,x
+        sta (ptr),y
+        iny
+        lda o_ph,x
+        sta (ptr),y
+        iny
+        lda o_bank,x
+        sta (ptr),y
+        iny
+        lda o_hits,x
+        sta (ptr),y
+        ldy t3
+        iny
+        bne @ent
+@offs:  ldx bufw                        ; the rest off: those on last time
+        lda onv,x                       ; this buffer was sent with
+        sta t1
+        lda nvis
+        sta onv,x
+@off:   cpy t1
+        bcs :+
+        sty t3
+        tya
+        asl
+        asl
+        asl
+        adc #S_OBJ * 8 + VICX_S_YH
+        tay
+        lda #0
+        sta (spt),y
+        ldy t3
+        iny
+        bne @off
+:       rts
+
+; Rival X again, 26000-30000 ahead of the car.
+ahead:  jsr rand
+        and #$0F
+        clc
+        adc #$65
+        adc pos1
+        sta o_z1,x
+        lda pos2
+        adc #0
+        sta o_z2,x
+        lda pos0
+        sta o_z0,x
+        jmp rival
+
+; Roadside objects: while the next place (scen_z) is less than ZSPAWN
+; ahead, what its segment has there: one object on a side, the sides in
+; turn or both, then the next place, the segment's gap on.
+spawn:  sec
+        lda scen_z
+        sbc pos0
+        lda scen_z + 1
+        sbc pos1
+        sta t0
+        lda scen_z + 2
+        sbc pos2
+        beq @near
+        bmi @behind
+        jmp @done                       ; far
+@behind:
+        lda pos1                        ; behind (no room for a while): from
+        clc                             ; here on
+        adc #4
+        sta scen_z + 1
+        lda pos2
+        adc #0
+        sta scen_z + 2
+        jmp spawn
+@near:  lda t0
+        cmp #>ZSPAWN
+        bcs @done
+        ; the segment at scen_z (block in the lap)
+        lda scen_z + 1
+        lsr
+        lsr
+        sta t0
+        lda scen_z + 2
+        and #3
+        asl
+        asl
+        asl
+        asl
+        asl
+        asl
+        ora t0
+        sta t0
+        ldx scen_si                     ; its segment: on from the last one
+@sg:    txa
+        tay
+        iny
+        cpy #NSEG
+        bne :+
+        lda t0                          ; the last: on until the lap wraps
+        cmp seg_blk,x
+        bcs @sgok
+        ldx #0
+        beq @sg
+:       lda t0
+        cmp seg_blk,y
+        bcc @sgok
+        tya
+        tax
+        jmp @sg
+@sgok:  stx scen_si
+        txa
+        tay
+        sty t1
+        lda seg_kind,y
+        cmp #$FF
+        beq @adv
+        lda seg_side,y                  ; the sides: 1 left, 2 right, 3 both
+        cmp #3
+        bne :+
+        lda #1
+        jsr place
+        ldy t1
+        lda #2
+:       jsr place
+@adv:   ldy t1
+        lda seg_gap,y                   ; gap in units of 256
+        clc
+        adc scen_z + 1
+        sta scen_z + 1
+        bcs :+
+        jmp spawn
+:
+        inc scen_z + 2
+        beq :+
+        jmp spawn
+:
+@done:  rts
+
+; An object of segment t1's kind on side A (1 left, 2 right) at scen_z, in
+; a free object; false (carry set) when there is none.
+place:  sta t2
+        ldx #NRIV
+:       lda o_act,x
+        beq @got
+        inx
+        cpx #NOBJ
+        bne :-
+        rts
+@got:   lda #0
+        sta o_vis,x
+        lda #1
+        sta o_act,x
+        ldy t1
+        lda seg_kind,y
+        and #$7F
+        sta o_kind,x
+        tay
+        lda ot_bank,y
+        sta o_bank,x
+        lda #$FF
+        sta o_size,x
+        lda scen_z
+        sta o_z0,x
+        lda scen_z + 1
+        sta o_z1,x
+        lda scen_z + 2
+        sta o_z2,x
+        jsr rand                        ; 340-403 from the centre
+        and #63
+        clc
+        adc #<340
+        sta o_latl,x
+        lda #>340
+        sta o_lath,x
+        lda o_kind,x                    ; a sign: flipped for curves to the
+        cmp #OT_SIGN                    ; right (the segment's bit 7)
+        bne :+
+        ldy t1
+        lda seg_kind,y
+        and #$80
+        lsr
+        sta o_flip,x
+        jmp @lat
+:       lda #0                          ; others: mirrored on the left
+        ldy t2
+        cpy #1
+        bne :+
+        lda #VICX_S_FLIPX
+:       sta o_flip,x
+@lat:   lda t2
+        cmp #1
+        bne :+
+        sec                             ; left: negative
+        lda #0
+        sbc o_latl,x
+        sta o_latl,x
+        lda #0
+        sbc o_lath,x
+        sta o_lath,x
+:       rts
+
+; Object X (distance zb, 0-ZFAR): its depth row, the entry it stands on,
+; the screen place and size, the pattern copied if new.  Carry set: not
+; in view.  Keeps X.
+project:
+        lda zb
+        sta o_rel0,x
+        lda zb + 1
+        sta o_rel1,x
+        jsr recip
+        sta rr
+        sta o_rr,x
+        cmp #ROW_BOT + 12
+        bcs @out
+        tay                             ; its size: too small to see?
+        lda o_kind,x
+        bne :+
+        lda csz,y
+        jmp @sz
+:       lda ssz,y
+@sz:    cmp #$FF
+        bne :+
+@out:   ldx ob
+        sec
+        rts
+:       sta osz
+        ; the entry: the first k with r(k) < rr (r(k) = EYL + YK, falling
+        ; with k); first a guess, as if the road were flat
+        lda #ROW_BOT
+        sec
+        sbc rr
+        bcs :+
+        lda #0
+:       ldy eh                          ; / eh (3: about)
+        cpy #2
+        bcc @gd
+        lsr
+        cpy #3
+        bne @gd
+        sta t0                          ; x / 2 * 2/3: x/3 = x/4 + x/16 + x/64
+        lsr
+        lsr
+        sta t1
+        lsr
+        lsr
+        clc
+        adc t1
+        adc t0
+        lsr
+@gd:    cmp nent
+        bcc :+
+        lda nent
+:       tay
+@dn:    cpy #0                          ; down while r(k - 1) < rr
+        beq @up
+        dey
+        lda (bx_eyl),y
+        clc
+        adc YK,y
+        cmp rr
+        bcc @dn
+        iny
+@up:    cpy nent                        ; up while r(k) >= rr
+        bcs @found
+        lda (bx_eyl),y
+        clc
+        adc YK,y
+        cmp rr
+        bcc @found
+        iny
+        bne @up
+@found:
+        cpy nent
+        bcs @out                        ; past the horizon
+        sty kk
+        ; y: the line of the entry before (r there >= rr), or below the
+        ; window's bottom
+        cpy #0
+        bne :+
+        sec
+        lda rr
+        sbc #ROW_BOT
+        clc
+        adc scr_h
+        sta o_yb
+        lda scr_h + 1
+        adc #0
+        sta o_yb + 1
+        jmp @x
+:       dey
+        lda YK,y
+        clc
+        adc #1
+        sta o_yb
+        lda #0
+        adc #0
+        sta o_yb + 1
+        lda scr_h + 1                   ; (YK is a low byte: lines 256 on)
+        beq @x
+        lda YK,y
+        cmp #17
+        bcs @x
+        inc o_yb + 1
+@x:     ; the road's centre at that entry: 512 - scroll X
+        ldy kk
+        beq :+
+        dey
+:       lda (bx_exh),y
+        and #3
+        sta t1
+        lda (bx_exl),y
+        sta t0
+        sec
+        lda #<512
+        sbc t0
+        sta cxl
+        lda #>512
+        sbc t1
+        sta cxh
+        ; across: lat * 1.5 r / 256
+        ldx ob
+        lda o_latl,x
+        sta mA
+        lda o_lath,x
+        sta mA + 1
+        ldy rr
+        lda rw,y
+        sta mB
+        lda #0
+        sta mB + 1
+        jsr mul16
+        ldx ob
+        clc
+        lda cxl
+        adc mR + 1
+        sta cxl
+        lda cxh
+        adc mR + 2
+        sta cxh
+        ; the size
+        lda osz
+        sta t0
+        lda o_kind,x                    ; t1 = kind * 8 + size
+        asl
+        asl
+        asl
+        ora t0
+        sta t1
+        lda t0
+        cmp o_size,x
+        beq @same
+        lda nload                       ; a new size, if this step can copy
+        cmp #MAXLOAD
+        bcs @old
+        inc nload
+        lda t0
+        sta o_size,x
+        PCALL load_pat, 14
+        jmp @same
+@old:   lda o_size,x                    ; not this step: the old size
+        cmp #$FF
+        bne :+
+        jmp @out
+:       sta t0
+        lda o_kind,x
+        asl
+        asl
+        asl
+        ora t0
+        sta t1
+@same:  ldy t1
+        lda os_code,y
+        sta o_code,x
+        ; x = centre - box / 2, y = bottom - box
+        lda os_w,y
+        lsr
+        sta t0
+        sec
+        lda cxl
+        sbc t0
+        sta o_xl,x
+        lda cxh
+        sbc #0
+        sta o_xh,x
+        sec
+        lda o_yb
+        sbc os_h,y
+        sta o_yl,x
+        lda o_yb + 1
+        sbc #0
+        sta o_yh,x
+        ; near: it can collide
+        lda #0
+        sta o_grp,x
+        sta o_hits,x
+        lda o_rel1,x
+        cmp #>ZHIT
+        bcc :+
+        bne @nogrp
+        lda o_rel0,x
+        cmp #<ZHIT
+        bcs @nogrp
+:       lda #G_CAR << 4
+        cpx #NRIV
+        bcc :+
+        lda #G_SCEN << 4
+:       sta o_grp,x
+        lda #G_PLAYER
+        sta o_hits,x
+@nogrp: clc
+        rts
+
+; Copy object X's pattern t1 (kind * 8 + size) from XRAM into its spare
+; slot, and show that slot.  Keeps X.
+load_pat:
+        lda o_buf,x
+        eor #1
+        sta o_buf,x
+        sta t2
+        txa                             ; the slot: x * 2 + buf (0-31)
+        asl
+        ora t2
+        sta t3
+        lsr                             ; its pattern number: OBJ_V / 32 +
+        lsr                             ; slot * 64
+        clc
+        adc #>(OBJ_V / 32)
+        sta o_ph,x
+        lda t3
+        and #3
+        tay
+        lda quarter,y
+        sta o_pl,x
+        DMA_WAIT
+        VICX_P0_SET VICX_DMADESC + 3 * 32 + VICX_D_SRC, VICX_STEP_1
+        ldy t1                          ; from OBJ + the pattern's offset
+        clc
+        lda os_xl,y
+        adc #<OBJ
+        sta VICX_P0_DATA
+        lda os_xm,y
+        adc #>OBJ
+        sta VICX_P0_DATA
+        lda os_xh,y
+        adc #^OBJ
+        sta VICX_P0_DATA
+        lda #0
+        sta VICX_P0_DATA
+        sta VICX_P0_DATA                ; to OBJ_V + slot * 2048
+        lda t3
+        asl
+        asl
+        asl
+        sta VICX_P0_DATA
+        lda #^OBJ_V
+        sta VICX_P0_DATA
+        lda #0
+        sta VICX_P0_DATA
+        lda os_ll,y                     ; the pattern's bytes
+        sta VICX_P0_DATA
+        lda os_lh,y
+        sta VICX_P0_DATA
+        lda #3
+        sta VICX_DMA_CMD
+        rts
+
+; The player's car: entries 7 and 8, the picture for the steering, a
+; shake on the grass and in a spin.
+car_sprite:
+        lda #VICX_S_ON | (G_PLAYER << 4)
+        ldy #S_CAR * 8 + VICX_S_YH
+        sta (spt),y
+        ldy #(S_CAR + 1) * 8 + VICX_S_YH
+        sta (spt),y
+        lda #7
+        ldy #S_CAR * 8 + VICX_S_ATTR
+        sta (spt),y
+        ldy #(S_CAR + 1) * 8 + VICX_S_ATTR
+        sta (spt),y
+        lda #G_CAR | G_SCEN
+        ldy #S_CAR * 8 + VICX_S_HITS
+        sta (spt),y
+        ldy #(S_CAR + 1) * 8 + VICX_S_HITS
+        sta (spt),y
+        lda #<(192 - 64)
+        ldy #S_CAR * 8 + VICX_S_XL
+        sta (spt),y
+        lda #<192
+        ldy #(S_CAR + 1) * 8 + VICX_S_XL
+        sta (spt),y
+        ; y: the window's bottom - 66, a line up now and then at speed
+        lda scr_h
+        sec
+        sbc #66
+        sta t0
+        lda spdh
+        cmp #4
+        bcc :+
+        lda frame_c
+        and #2
+        beq :+
+        dec t0
+:       lda crash
+        beq :+
+        and #4
+        beq :+
+        dec t0
+        dec t0
+:       lda t0
+        ldy #S_CAR * 8 + VICX_S_YL
+        sta (spt),y
+        ldy #(S_CAR + 1) * 8 + VICX_S_YL
+        sta (spt),y
+        inc frame_c
+        ; which picture: the stick (or a spin)
+        ldx #0
+        lda crash
+        beq :+
+        lsr
+        lsr
+        lsr
+        and #1
+        clc
+        adc #1
+        tax
+        bne @pic
+:       lda joy
+        and #JOY_LEFT
+        beq :+
+        ldx #1
+:       lda joy
+        and #JOY_RIGHT
+        beq @pic
+        ldx #2
+@pic:   lda car_xh0,x
+        ldy #S_CAR * 8 + VICX_S_XH
+        sta (spt),y
+        lda car_xh1,x
+        ldy #(S_CAR + 1) * 8 + VICX_S_XH
+        sta (spt),y
+        lda car_p0,x
+        ldy #S_CAR * 8 + VICX_S_PAT
+        sta (spt),y
+        lda car_p1,x
+        ldy #(S_CAR + 1) * 8 + VICX_S_PAT
+        sta (spt),y
+        lda #>P_CAR0
+        ldy #S_CAR * 8 + VICX_S_PAT + 1
+        sta (spt),y
+        ldy #(S_CAR + 1) * 8 + VICX_S_PAT + 1
+        sta (spt),y
+        rts
+
+; --- text ------------------------------------------------------------------------------
+
+; The text this step (time, stage, speed, score), then at most ten
+; changed characters blitted.
+hud:    lda state                       ; TIME nn, or the demo's title
+        cmp #ST_DEMO
+        bne @time
+        ldy #7
+:       lda txt_title,y
+        sta HUDTXT,y
+        dey
+        bpl :-
+        jmp @stage
+@time:  lda tsec
+        jsr two
+        stx HUDTXT + 5
+        sta HUDTXT + 6
+        ldy #4
+:       lda txt_time,y
+        sta HUDTXT,y
+        dey
+        bpl :-
+        lda #$20
+        sta HUDTXT + 7
+@stage: lda frame_c                     ; the speed one step, the rest the next
+        lsr
+        bcc :+
+        jmp @speed
+:       ldy #5                          ; STAGE n
+:       lda txt_stage,y
+        sta HUDTXT + 8,y
+        dey
+        bpl :-
+        lda stage
+        clc
+        adc #$31
+        sta HUDTXT + 14
+        jmp @chars
+@speed: ; nnn KMH: speed * 10 / 256
+        lda spdh
+        sta mA
+        lda #0
+        sta mA + 1
+        lda #10
+        sta mB
+        lda #0
+        sta mB + 1
+        jsr mul16
+        lda spdl                        ; + the fraction's tenths
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        clc
+        adc mR                          ; (a rough third digit)
+        sta t0
+        lda mR + 1
+        adc #0
+        sta t1
+        ldx #0                          ; hundreds
+:       lda t0
+        sec
+        sbc #100
+        tay
+        lda t1
+        sbc #0
+        bcc :+
+        sta t1
+        sty t0
+        inx
+        bne :-
+:       txa
+        ora #$30
+        sta HUDTXT + 24
+        lda t0
+        jsr two
+        stx HUDTXT + 25
+        sta HUDTXT + 26
+        ldy #3
+:       lda txt_kmh,y
+        sta HUDTXT + 27,y
+        lda txt_sc,y
+        sta HUDTXT + 48,y
+        dey
+        bpl :-
+        ; score: the blocks driven, five digits
+        lda pos1
+        lsr
+        lsr
+        sta t0
+        lda pos2
+        asl
+        asl
+        asl
+        asl
+        asl
+        asl
+        ora t0
+        sta t0
+        lda pos2
+        lsr
+        lsr
+        sta t1
+        lda state
+        cmp #ST_DEMO
+        bne :+
+        lda #0
+        sta t0
+        sta t1
+:       ldy #0
+@dig:   ldx #0
+:       lda t0
+        sec
+        sbc dec_lo,y
+        sta t2
+        lda t1
+        sbc dec_hi,y
+        bcc :+
+        sta t1
+        lda t2
+        sta t0
+        inx
+        bne :-
+:       txa
+        ora #$30
+        sta HUDTXT + 51,y
+        iny
+        cpy #4
+        bne @dig
+        lda t0
+        ora #$30
+        sta HUDTXT + 55
+@chars: ; changed characters: 16 places a step, at most four blits
+        lda #4
+        sta t3
+        ldx hp
+        ldy #16
+@ch:    lda HUDTXT,x
+        cmp HUDSHN,x
+        beq :+
+        sta HUDSHN,x
+        stx hp
+        sty t2
+        jsr blit_at
+        ldx hp
+        ldy t2
+        dec t3
+        beq @stop
+:       inx
+        cpx #NTEXT * 8
+        bcc :+
+        ldx #0
+:       dey
+        bne @ch
+@stop:  stx hp
+        rts
+
+; A (0-99) as two digits: X tens, A ones (screen codes).
+two:    ldx #$30
+:       cmp #10
+        bcc :+
+        sbc #10
+        inx
+        bne :-
+:       ora #$30
+        rts
+
+; Blit character A to text place X (sprite X / 8, column X & 7).
+blit_at:
+        and #$3F
+        pha
+        txa                             ; HUD_V + (X / 8) * 512 + (X & 7) * 8
+        and #7
+        asl
+        asl
+        asl
+        sta tdst
+        txa
+        lsr
+        lsr
+        lsr
+        asl
+        clc
+        adc #>HUD_V
+        sta tdst + 1
+        pla
+        ; falls into blit_g
+
+; Blit glyph A (0-63) to tdst (in HUD_V's 64 KB): descriptor 2.
+blit_g: pha
+        DMA_WAIT
+        VICX_P0_SET VICX_DMADESC + 2 * 32 + VICX_D_SRC, VICX_STEP_1
+        pla
+        pha
+        and #3                          ; FONT_V + 64 * glyph
+        tax
+        lda quarter,x
+        sta VICX_P0_DATA
+        pla
+        lsr
+        lsr
+        clc
+        adc #>FONT_V
+        sta VICX_P0_DATA
+        lda #^FONT_V
+        sta VICX_P0_DATA
+        lda #0
+        sta VICX_P0_DATA
+        lda tdst
+        sta VICX_P0_DATA
+        lda tdst + 1
+        sta VICX_P0_DATA
+        lda #^HUD_V
+        sta VICX_P0_DATA
+        lda #0
+        sta VICX_P0_DATA
+        lda #2
+        sta VICX_DMA_CMD
+        rts
+
+; Glyph t2 (screen code 1-63) into the font through port 0 (at its place,
+; step 1): letters HUD_FG on HUD_BG, the space a gap.
+glyph:  lda #0
+        sta t0                          ; row
+@row:   lda t2                          ; CHARS + code * 8 + row
+        asl
+        asl
+        asl
+        ora t0
+        sta gp
+        lda t2
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        clc
+        adc #>CHARS
+        sta gp + 1
+        ldy #0
+        lda (gp),y
+        sta t1
+        ldx #8
+@bit:   asl t1
+        lda #HUD_BG
+        bcc :+
+        lda #HUD_FG
+:       ldy t2
+        cpy #$20
+        bne :+
+        lda #0
+:       sta VICX_P0_DATA
+        dex
+        bne @bit
+        inc t0
+        lda t0
+        cmp #8
+        bne @row
+        rts
+
+.rodata
+
+quarter: .byte 0, 64, 128, 192
+lane_lo: .byte <-LANE, 0, <LANE
+lane_hi: .byte >-LANE, 0, >LANE
+buf_exl: .byte >EXL0, >EXL1
+buf_exh: .byte >EXH0, >EXH1
+buf_eyl: .byte >EYL0, >EYL1
+buf_spr: .byte >SPRTAB0, >SPRTAB1
+dec_lo:  .byte <10000, <1000, <100, <10
+dec_hi:  .byte >10000, >1000, >100, >10
+; the car's pictures: straight, left, right (the right is the left mirrored)
+car_p0:  .byte <P_CAR0, <P_CARL, <P_CARR
+car_p1:  .byte <P_CAR0, <P_CARR, <P_CARL
+car_xh0: .byte VICX_SW_64 | VICX_SH_64, VICX_SW_64 | VICX_SH_64, VICX_SW_64 | VICX_SH_64 | VICX_S_FLIPX
+car_xh1: .byte VICX_SW_64 | VICX_SH_64 | VICX_S_FLIPX, VICX_SW_64 | VICX_SH_64, VICX_SW_64 | VICX_SH_64 | VICX_S_FLIPX
+.assert <OBJ_V = 0 .and >OBJ_V = 0, error, "object slots: OBJ_V on a 64 KB boundary"
+.assert >P_CAR0 = >P_CARR, error, "the car's patterns cross a page of pattern numbers"
+
+; the text sprites: x, xh, y, yh, pattern, attr, hits
+.macro TSPR xx, yy, n
+        .byte <(xx), (>(xx) & 3) | VICX_SW_64 | VICX_SH_8, yy, VICX_S_ON
+        .word (HUD_V + (n) * 512) / 32
+        .byte VICX_S_8BIT, 0
+.endmacro
+txt_spr:
+        TSPR 8, 6, 0                    ; TIME
+        TSPR 160, 6, 1                  ; STAGE
+        TSPR 312, 6, 2                  ; FPS
+        TSPR 8, 22, 3                   ; KMH
+        TSPR 64, 70, 4                  ; the message, double width
+        TSPR 192, 70, 5
+        TSPR 312, 22, 6                 ; score
+
+.macro SCR str
+  .repeat .strlen(str), I
+    .if .strat(str, I) >= 64
+      .byte .strat(str, I) - 64
+    .else
+      .byte .strat(str, I)
+    .endif
+  .endrepeat
+.endmacro
+txt_time:  SCR "TIME "
+txt_stage: SCR "STAGE "
+txt_title: SCR "  RACER "
+txt_kmh:   SCR " KMH"
+txt_sc:    SCR "SC  "
+msg_fire:  SCR "   PRESS FIRE   "
+msg_go:    SCR "    GO  GO  GO  "
+msg_check: SCR "   CHECKPOINT   "
+msg_over:  SCR "    TIME  UP    "
+msg_nospr:
+        .byte "THIS BUILD OF VIC-X HAS TOO FEW", 13
+        .byte "SPRITE ENTRIES FOR THIS DEMO.", 0
+
+.bss
+has_math:   .res 1
+ctrl_x8:    .res 1
+ctrl_sky:   .res 1
+ctrl_road:  .res 1
+scr_h:      .res 2              ; the window's height
+rtop:       .res 1              ; the raster line of its top
+ra_line:    .res 1              ; IRQ A's line (low byte)
+ra_d011:    .res 1              ; and $D011 for it
+late:       .res 1              ; PAL: IRQ A below the window
+fps_sec:    .res 1              ; frames a second
+eh:         .res 1              ; lines an entry
+e_steps:    .res 1
+nemax:      .res 1              ; entries at most
+nent:       .res 1              ; entries this step
+bufw:       .res 1              ; the buffer being written
+ready:      .res 1              ; a step waits for IRQ A
+lastf:      .res 1
+p_buf:      .res 1              ; for IRQ A
+p_n:        .res 1
+p_eh:       .res 1
+p_line:     .res 1
+p_trig:     .res 1
+p_skyx:     .res 2              ; (then p_skyy: copied as four)
+p_skyy:     .res 2
+a_n:        .res 1              ; IRQ B's
+a_eh:       .res 1
+a_line:     .res 1
+a_trig:     .res 1
+a_skyx:     .res 2
+a_skyy:     .res 2
+mf:         .res 2              ; the music's frame
+RB:         .res NREG           ; the regions
+RKL:        .res NREG
+RKH:        .res NREG
+RCL:        .res NREG
+RCH:        .res NREG
+RDL:        .res NREG
+RDH:        .res NREG
+plat15:     .res 2
+far:        .res 1
+blk:        .res 1
+si:         .res 1              ; the car's segment
+gcam:       .res 2              ; the camera's slope, 8.8
+cent:       .res 2              ; the curve's push a frame
+skyx:       .res 3              ; the sky's scroll X, 16.8
+stage:      .res 1
+fade_t:     .res 1
+fade_s:     .res 1
+state:      .res 1
+state_t:    .res 1
+tsec:       .res 1              ; the clock
+tfr:        .res 1
+crash:      .res 1              ; frames of a spin
+hit_t:      .res 1              ; no hits for a while after one
+stk:        .res 1
+fire_prev:  .res 1
+msg_t:      .res 1
+score:      .res 2
+tgt:        .res 2
+tlane:      .res 1
+room:       .res 3
+frame_c:    .res 1
+scen_z:     .res 3              ; the next roadside place
+scen_si:    .res 1              ; its segment
+nvis:       .res 1
+lastn:      .res 1
+order:      .res NOBJ           ; last step's list, nearest first
+o_in:       .res NOBJ
+onv:        .res 2              ; objects shown in each buffer's table
+nload:      .res 1
+vis:        .res NOBJ
+ent_obj:    .res NOBJ           ; the object at each entry, as last sent
+cxl:        .res 1
+osz:        .res 1
+cxh:        .res 1
+o_yb:       .res 2
+o_act:      .res NOBJ
+o_kind:     .res NOBJ
+o_bank:     .res NOBJ
+o_flip:     .res NOBJ
+o_zf:       .res NOBJ
+o_z0:       .res NOBJ
+o_z1:       .res NOBJ
+o_z2:       .res NOBJ
+o_latl:     .res NOBJ
+o_lath:     .res NOBJ
+o_spdl:     .res NOBJ
+o_spdh:     .res NOBJ
+o_size:     .res NOBJ
+o_buf:      .res NOBJ
+o_rel0:     .res NOBJ
+o_rel1:     .res NOBJ
+o_xl:       .res NOBJ
+o_xh:       .res NOBJ
+o_yl:       .res NOBJ
+o_yh:       .res NOBJ
+o_code:     .res NOBJ
+o_pl:       .res NOBJ
+o_ph:       .res NOBJ
+o_grp:      .res NOBJ
+o_hits:     .res NOBJ
+o_vis:      .res NOBJ           ; shown last step
+o_rr:       .res NOBJ           ; its depth row then
+.ifdef RACER_DBG
+dbg_n:      .res 1
+.endif
+.if .defined(RACER_PROF) .or .defined(RACER_STEP)
+prof_n:     .res 2
+prof_t:     .res 2
+prof_s:     .res 3
+.endif
+.ifdef RACER_LOAD
+load_n:     .res 2
+load_max:   .res 1
+load_slow:  .res 1
+.endif
