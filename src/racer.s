@@ -33,9 +33,9 @@
 ; The main program computes the next set of entries (into the other buffer)
 ; from the track: segments with a curve, a slope and roadside objects
 ; (tables.inc, from build.py).  Up to six regions are visible: the segment
-; the car is on and the ones after it; each has its curve (the road's
-; centre bends by a second difference per entry) and its slope (how many
-; depth rows an entry moves on).  Roadside objects and the rival cars are
+; the car is on and the ones after it; each has its curve (one of nine
+; levels; the road's centre follows it in perspective, see compute) and
+; its slope (how many depth rows an entry moves on).  Roadside objects and the rival cars are
 ; sprites of the sprite engine at eight pre-drawn sizes (4-bit, in XRAM);
 ; when an object's size changes, its new size is copied by DMA into the
 ; spare one of its two VRAM slots and the entry points there.  The player
@@ -157,11 +157,8 @@ t2      = $08
 t3      = $09
 rl      = $0A                   ; compute: depth row, 8.8
 rh      = $0B
-sxf     = $0C                   ; compute: scroll X, 16.8
-sxl     = $0D
+sxl     = $0D                   ; compute: scroll X
 sxh     = $0E
-ndxl    = $0F                   ; compute: scroll X's change an entry, 8.8
-ndxh    = $10
 rbn     = $11                   ; compute: the next boundary
 ri      = $12                   ; compute: the next region
 posf    = $13                   ; the car's place on the track, 24.8
@@ -188,12 +185,18 @@ irq_sy  = $2F
 mptr    = $30                   ; 2: (IRQ) the music frame in window 1
 stron   = $32
 rbreal  = $33
+linf    = $46                   ; compute: lin, 16.8
+linl    = $47
+linh    = $48
+pl      = $49                   ; compute: B, 8.8
+ph      = $4A
+clev    = $4B                   ; compute: the level now
+dlev    = $4C
 nlo     = $34                   ; binary search
 nhi     = $35
 rr      = $36                   ; an object's depth row
 kk      = $37
 seed    = $38
-vlat    = $39                   ; 2
 hp      = $3B                   ; hud: the place
 bx_exl  = $3C                   ; 2: the buffer just written
 bx_exh  = $3E                   ; 2
@@ -340,6 +343,8 @@ main:
         ; the big tables (tables.inc) into RAM; artwork: XRAM -> VRAM, and
         ; the first stage's colours
         XRAM_TO_C64 RAM_TABLES, RACER_RAM, RAM_TABLES_LEN
+        DMA_WAIT
+        XRAM_TO_C64 CURVES, CURVE_RAM, CURVES_LEN
         DMA_WAIT
         XRAM_TO_VRAM ROAD_TILES, ROAD_TILES_V, ROAD_TILES_LEN
         XRAM_TO_VRAM ROAD_MAP, ROAD_MAP_V, ROAD_MAP_LEN
@@ -1179,9 +1184,9 @@ track:
 
 ; The regions in view, from the car out: for each, where it ends (a depth
 ; row: RB, 0 for the last), its depth step an entry (RK), its curve's
-; second difference (RC, for scroll X: the negated curve) and the change
-; of scroll X's first difference where it starts (RD: the car's place
-; across the road moves the road's centre in proportion to the depth row).
+; level (RL, -4 to 4) and scroll X's change an entry for the car's place
+; across the road (RV: that moves the road's centre in proportion to the
+; depth row).
 regions:
         ; plat15 = plat * 1.5
         lda plath
@@ -1198,8 +1203,6 @@ regions:
         adc plath
         sta plat15 + 1
         lda #0
-        sta vlat
-        sta vlat + 1
         sta far
         ; zb: the distance to the end of segment si
         ldx si
@@ -1272,8 +1275,23 @@ regions:
         sta RKL,x
         lda mB + 1
         sta RKH,x
-        ; the lateral term: vlat = -(plat15 * step) / 256
-        lda plat15
+        ; the lateral term: vlat = -(plat15 * step) / 256, scroll X's
+        ; change an entry for the car's place across the road (the last
+        ; region's again when the step is the same)
+        cpx #0
+        beq @vl
+        lda RKL,x
+        cmp RKL - 1,x
+        bne @vl
+        lda RKH,x
+        cmp RKH - 1,x
+        bne @vl
+        lda RVL - 1,x
+        sta RVL,x
+        lda RVH - 1,x
+        sta RVH,x
+        jmp @vd
+@vl:    lda plat15
         sta mA
         lda plat15 + 1
         sta mA + 1
@@ -1283,73 +1301,21 @@ regions:
         sec
         lda #0
         sbc mR + 1
-        sta t0
+        sta RVL,x
         lda #0
         sbc mR + 2
-        sta t1
-        sec                             ; RD = vlat - the last vlat
-        lda t0
-        sbc vlat
-        sta RDL,x
-        lda t1
-        sbc vlat + 1
-        sta RDH,x
-        lda t0
-        sta vlat
-        lda t1
-        sta vlat + 1
-        ; the curve: -c, sign-extended; a quarter with one-line entries
+        sta RVH,x
+@vd:
+        ; the curve's level, -4 to 4 (tables.inc)
         ldy t3
-        lda #0
-        sec
-        sbc seg_c,y
-        sta t0
-        ldy #0
-        cmp #$80
-        bcc :+
-        dey
-:       sty t1
-        lda eh
-        cmp #2
-        beq @c2
-        lda t0                          ; c / 4
-        sta t2
-        lda t1
-        sta t3
-        cmp #$80
-        ror t3
-        ror t2
-        lda t3
-        cmp #$80
-        ror t3
-        ror t2
-        lda eh
-        cmp #1
-        bne :+
-        lda t2
-        sta t0
-        lda t3
-        sta t1
-        jmp @c2
-:       asl t0                          ; 3: c * 2 + c / 4
-        rol t1
-        clc
-        lda t0
-        adc t2
-        sta t0
-        lda t1
-        adc t3
-        sta t1
-@c2:    lda t0
-        sta RCL,x
-        lda t1
-        sta RCH,x
+        lda seg_lv,y
+        sta RL,x
         ; where it ends
         lda far
         bne @last
         cpx #NREG - 1
         beq @last
-        stx t2
+        stx t2                          ; its depth row
         jsr recip
         ldx t2
         cmp #4                          ; beyond depth row 4: the horizon
@@ -1397,9 +1363,20 @@ next_seg:
 
 ; Entries from the bottom of the window up, into buffer bufw: the depth row
 ; r goes from 160 down by each region's step until it passes 0 (the
-; horizon) or the entries run out; scroll X starts where the car's place
-; puts the road's centre and bends with each region's curve.  About 140
-; cycles an entry.
+; horizon) or the entries run out.  Scroll X is the road's centre:
+;
+;   320 (the picture's centre) + the car's place across * 1.5 r / 256
+;   + the curves
+;
+; The curves in perspective: in a region of constant curve the road's
+; offset is X(z) = a + b z + c z * z (z the distance), and on the screen
+; X / z, so in the depth row r = 65536 / z it is  A / r + B r + C.  A / r
+; comes from a table for each of the nine curve levels (cq_*, A = -level
+; * 500), B r + C is a running sum (lin, its change an entry dlin); where
+; a region ends, lin jumps and its slope changes by what keeps the road
+; and its direction continuous (the unit tables cu and cu2: 500 / r and
+; 500 / r^2).  So a curve far ahead already swings the road's far end
+; aside, as it should, and grows as it comes.  About 145 cycles an entry.
 compute:
         ldx bufw
         lda #0
@@ -1422,7 +1399,7 @@ compute:
         sta @strp + 2
         lda #1
         sta stron
-        ; scroll X at the bottom: 320 + plat * 240 / 256
+        ; lin at the bottom: 320 + plat * 240 / 256
         lda platl
         sta mA
         lda plath
@@ -1435,21 +1412,23 @@ compute:
         clc
         lda mR + 1
         adc #<320
-        sta sxl
+        sta linl
         lda mR + 2
         adc #>320
-        sta sxh
+        sta linh
         lda #$80
-        sta sxf
+        sta linf
         lda #0
         sta rl
-        sta ndxl
-        sta ndxh
         sta ri
+        sta clev                        ; (level 0 below the first region)
+        sta pl
+        sta ph
         lda #ROW_BOT
         sta rh
         lda #255
         sta rbn
+        sta rbreal
         ldx #0
 @ent:   lda rh
         cmp rbn
@@ -1458,6 +1437,13 @@ compute:
 :       tay
         sbc YK,x                        ; scroll Y: row r on the entry's line
 @eyl:   sta EYL0,x
+        clc                             ; scroll X: lin + the curve's A / r
+        lda linl
+@qtl:   adc cq_lo,y
+        sta sxl
+        lda linh
+@qth:   adc cq_hi,y
+        sta sxh
         lda zl,y                        ; the stripe: bit 6 of the depth plus
         adc pos0                        ; the car's place
         tay
@@ -1478,94 +1464,155 @@ compute:
 @kh:    sbc #0
         sta rh
         bcc @end
-        clc                             ; the curve: dx += c
-        lda ndxl
-@cl:    adc #0
-        sta ndxl
-        lda ndxh
-@ch:    adc #0
-        sta ndxh
-        tay                             ; scroll X += dx
-        clc
-        lda sxf
-        adc ndxl
-        sta sxf
-        tya
-        bmi @neg
-        adc sxl
-        sta sxl
-        bcc @nx
-        inc sxh
-        bcs @nx
-@neg:   adc sxl
-        sta sxl
-        bcs @nx
-        dec sxh
-@nx:    inx
+        cmp #3                          ; (rows 0-2: hardly a road)
+        bcc @end
+        clc                             ; lin += dlin
+        lda linf
+@dl:    adc #0
+        sta linf
+        lda linl
+@dh:    adc #0
+        sta linl
+        lda linh
+@ds:    adc #0
+        sta linh
+        inx
         cpx nemax
         bcc @ent
 @end:   stx nent
         rts
 @clamp: lda sxh                         ; (scroll X 0-640: the road in sight)
-        bmi :+                          ; left of 0
-        lda #$80
-        sta t0
+        bmi :+
+        lda #$80                        ; past 640
+        sta sxl
         lda #2
-        bne :++
-:       lda #0
-        sta t0
-:       sta t1
-        lda STR,y
-        ldy @strp + 2
-        cpy #>STR
-        beq :+
-        lda #0
-:       ora t1
-        jsr @sto
-        jmp @cl_ok
-@sto:   pha
-        lda @exh + 2
-        sta @sx1 + 2
-        lda @exl + 2
-        sta @sx2 + 2
-        pla
-@sx1:   sta EXH0,x
-        lda t0
-@sx2:   sta EXL0,x
-        rts
+        sta sxh
+        jmp @strp
+:       lda #0                          ; left of 0
+        sta sxl
+        sta sxh
+        jmp @strp
+; The next row to stop at (rbn): the region's end (rbreal) or, with
+; stripes, SCUT.
 @newreg:
-        lda stron                       ; the stripes' end, or a region's?
-        beq @real
         lda rh
-        cmp #SCUT
-        bcs @real
-        lda #0
-        sta stron
-        lda #>STR0
-        sta @strp + 2
-        lda rbreal
-        sta rbn
-        jmp @ent
-@real:  ldy ri
-        clc
-        lda ndxl
-        adc RDL,y
-        sta ndxl
-        lda ndxh
-        adc RDH,y
-        sta ndxh
+        cmp rbreal                      ; the region's end?
+        bcc :+
+        jmp @strc
+:       ldy ri
         lda RKL,y
         sta @kl + 1
         lda RKH,y
         sta @kh + 1
-        lda RCL,y
-        sta @cl + 1
-        lda RCH,y
-        sta @ch + 1
         lda RB,y
         sta rbreal
+        lda RL,y                        ; dL: the change of level
+        sta t0
+        sec
+        sbc clev
+        sta dlev
+        lda t0
+        sta clev
+        clc                             ; its table
+        adc #4
+        tay
+        lda cqt_lo,y
+        sta @qtl + 1
+        lda cqt_hi,y
+        sta @qtl + 2
+        lda cqh_lo,y
+        sta @qth + 1
+        lda cqh_hi,y
+        sta @qth + 2
+        lda dlev
+        beq @slope                      ; the same curve
+        ; lin += dL * 500 / r (the A / r term's jump, so the road goes on
+        ; where it was)
+        sta mA
+        ldy #0
+        cmp #$80
+        bcc :+
+        dey
+:       sty mA + 1
+        ldy rh
+        lda cu_lo,y
+        sta mB
+        lda cu_hi,y
+        sta mB + 1
+        jsr mul16
+        clc
+        lda linl
+        adc mR
+        sta linl
+        lda linh
+        adc mR + 1
+        sta linh
+        ; B -= dL * 500 / r^2 (and its direction too)
+        lda dlev
+        sta mA
+        ldy #0
+        cmp #$80
+        bcc :+
+        dey
+:       sty mA + 1
+        ldy rh
+        lda cu2_lo,y
+        sta mB
+        lda cu2_hi,y
+        sta mB + 1
+        jsr mul16
+        sec
+        lda pl
+        sbc mR
+        sta pl
+        lda ph
+        sbc mR + 1
+        sta ph
+@slope: ; dlin = RV - B * step / 256 (r falls by the step an entry)
+        lda pl
+        ora ph
+        bne :+
+        ldy ri                          ; (B = 0: the road straight so far)
+        lda RVL,y
+        sta @dl + 1
+        lda RVH,y
+        sta @dh + 1
+        jmp @sign
+:       lda pl
+        sta mA
+        lda ph
+        sta mA + 1
+        ldy ri
+        lda RKL,y
+        sta mB
+        lda RKH,y
+        sta mB + 1
+        jsr mul16
+        ldy ri
+        sec
+        lda RVL,y
+        sbc mR + 1
+        sta @dl + 1
+        lda RVH,y
+        sbc mR + 2
+        sta @dh + 1
+@sign:  ldy #0                          ; its sign, for lin's third byte
+        cmp #$80
+        bcc :+
+        dey
+:       sty @ds + 1
         inc ri
-        ldy stron                       ; with stripes, stop at SCUT as well
+@strc:  lda rh                          ; the stripes' end
+        ldy stron
+        beq @nxt
+        cmp #SCUT
+        bcs @nxt
+        lda #0
+        sta stron
+        lda #>STR0
+        sta @strp + 2
+@nxt:   lda rbreal                      ; the next stop
+        ldy stron
         beq :+
         cmp #SCUT
         bcs :+
@@ -2425,14 +2472,14 @@ hit:    inc hits
         lda #50
         sta crash
         sta hit_t
-        lda #0                          ; back onto the kerb
-        sta t0
-        lda #<280
-        ldx #>280
+        lda #75                         ; and back into the nearest lane, clear
+        sta hit_t                       ; of the roadside (or a stopped car
+        lda #<LANE                      ; would hit the same object again and
+        ldx #>LANE                      ; again)
         ldy plath
         bpl :+
-        lda #<-280
-        ldx #>-280
+        lda #<-LANE
+        ldx #>-LANE
 :       sta platl
         stx plath
         rts
@@ -2492,7 +2539,7 @@ objects:
 :       lda o_vis,x                     ; far and shown: every other step,
         beq @proj                       ; and not after a slow step
         lda o_rr,x
-        cmp #64
+        cmp #96
         bcs @proj
         lda dt
         cmp #3
@@ -3453,6 +3500,18 @@ glyph:  lda #0
 .rodata
 
 quarter: .byte 0, 64, 128, 192
+cqt_lo:  .repeat 9, L                 ; the A / r tables of levels -4 to 4
+         .byte <(cq_lo + L * 161)
+         .endrepeat
+cqt_hi:  .repeat 9, L
+         .byte >(cq_lo + L * 161)
+         .endrepeat
+cqh_lo:  .repeat 9, L
+         .byte <(cq_hi + L * 161)
+         .endrepeat
+cqh_hi:  .repeat 9, L
+         .byte >(cq_hi + L * 161)
+         .endrepeat
 lane_lo: .byte <-LANE, 0, <LANE, <370       ; (and the grass, for a test)
 lane_hi: .byte >-LANE, 0, >LANE, >370
 buf_exl: .byte >EXL0, >EXL1
@@ -3547,10 +3606,9 @@ mf:         .res 2              ; the music's frame
 RB:         .res NREG           ; the regions
 RKL:        .res NREG
 RKH:        .res NREG
-RCL:        .res NREG
-RCH:        .res NREG
-RDL:        .res NREG
-RDH:        .res NREG
+RL:         .res NREG
+RVL:        .res NREG
+RVH:        .res NREG
 plat15:     .res 2
 far:        .res 1
 blk:        .res 1
