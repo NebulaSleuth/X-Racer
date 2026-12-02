@@ -12,34 +12,37 @@
 ;   is the road at depth row r, the asphalt 1.5 r pixels each side of
 ;   x = 512; the left 1024 pixels in palette bank 1 (the light stripe), the
 ;   right 1024 the same tiles in bank 2 (the dark stripe).  For each "entry"
-;   (two raster lines, or one when the CPU is fast enough) the demo writes
-;   scroll X (where the road's centre is: the curve, the car's place on the
-;   road, which stripe) and scroll Y (which depth row: flat road, hills).
-;   VIC-X latches the layer setup at the start of each line, so a write
-;   made during a line shows from the next one.
+;   (one to three raster lines, see adapt) the demo writes scroll X (where
+;   the road's centre is: the curve, the car's place on the road, which
+;   stripe) and the low byte of scroll Y (which depth row: flat road,
+;   hills).  VIC-X latches the layer setup at the start of each line, so a
+;   write made during a line shows from the next one.
 ;   Layer 0 (sky, mountains, hills) is an 8-bit tile map, 512x256, behind
 ;   the road, scrolled sideways in the curves; its horizon follows the
-;   road's.
+;   road's top.
 ;
-; Two raster interrupts a frame: IRQ A above the window (the sky's scroll,
-; layer 1 off, a frame of music, a new set of entries when the main
-; program has one) and IRQ B just above the road, which waits for each
-; entry's line by reading $D012 and writes its three bytes through port 1;
-; it holds the CPU until the road's last entry.  A raster IRQ for each
-; entry would not fit: its entry and exit alone cost more than the 63
-; cycles of a line (see the notes in demos/README.md).
+; The interrupts: IRQ A once a frame (PAL: line 300, below the window;
+; NTSC: above it) sends a finished step's sprite table, takes its entries,
+; turns layer 1 off for the sky, sets the sky's scroll and plays a frame of
+; music; then a raster IRQ on the line before each entry writes its three
+; bytes through port 1 and asks for the next entry's line.  At 1 MHz that
+; is about 90 cycles of every entry's 189 (three lines); a raster IRQ for
+; every line could not be done at all (its entry, writes and exit take more
+; than a line's 63 cycles).  The frame budget is in demos/README.md.
 ;
 ; The main program computes the next set of entries (into the other buffer)
 ; from the track: segments with a curve, a slope and roadside objects
-; (tables.inc, from build.py).  Up to eight regions are visible: the
-; segment the car is on, the ones after it; each has its curve (the road's
+; (tables.inc, from build.py).  Up to six regions are visible: the segment
+; the car is on and the ones after it; each has its curve (the road's
 ; centre bends by a second difference per entry) and its slope (how many
 ; depth rows an entry moves on).  Roadside objects and the rival cars are
 ; sprites of the sprite engine at eight pre-drawn sizes (4-bit, in XRAM);
 ; when an object's size changes, its new size is copied by DMA into the
 ; spare one of its two VRAM slots and the entry points there.  The player
 ; hits them through the collision list.  Text is 8x8 blits into 64x8
-; sprites, as in the shooter.
+; sprites, as in the shooter.  The maths unit (v2, X6) divides and
+; multiplies where the build has it; without X8 (no badlines) the road's
+; IRQs move the VIC-II's Y scroll so that no badline falls in the road.
 ;
 ; Stages: four, a palette each (coast, desert, snow, dusk): at each
 ; checkpoint the road and sky colours fade to the next stage's over 16
@@ -48,10 +51,18 @@
 ; (fire or up: accelerate, down: brake), or the keys A and D (steer), W or
 ; space (accelerate) and S (brake).
 ;
-; Test builds: -D RACER_LOAD ends the run after 600 steps with the highest
-; raster line a step ended on (halved), or 200 + the steps that took three
-; frames or more, as VICE's exit code (-debugcart); -D RACER_V1 ignores
-; CAP_FEAT2; -D RACER_PLAY starts a game at once, driven by the autopilot.
+; Test builds (VICX_DEMO_DEFS; the exit code comes through VICE's
+; -debugcart):
+;   RACER_PLAY      a game at once, driven by the autopilot (=2: into the
+;                   traffic, =3: on the grass among the roadside objects)
+;   RACER_HITS      exit code: the collisions in 600 steps
+;   RACER_STEP      exit code: the most cycles a step of steps 64-4095
+;                   took, interrupts and all, / 256 (=2: the steps that
+;                   took three frames or more)
+;   RACER_PROF=n    exit code: the cycles call n of the main loop (PCALL)
+;                   takes, interrupts off, averaged, / 128; with RACER_PMAX
+;                   the most of steps 64-4095, / 256
+;   RACER_V1        ignores CAP_FEAT2 (badlines on, the maths in software)
 
 NEED_XRAM_MB = 2
 NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FEAT_WINDOWS
@@ -208,11 +219,6 @@ eidx    = $45                   ; (IRQ) the next entry
 
 .code
 main:
-.ifdef RACER_EARLY
-  .if RACER_EARLY = 1
-        jsr early
-  .endif
-.endif
         lda #<__BSS_RUN__               ; the variables start at 0
         sta ptr
         lda #>__BSS_RUN__
@@ -281,6 +287,18 @@ main:
         sta has_math
 @v1:
 .endif
+        lda ctrl_x8                     ; without X8: badlines kept away
+        bne :+
+        lda #1
+        sta fld
+:       ldx #0                          ; the text screen: spaces (without X8
+        lda #$20                        ; the VIC-II's text is in front)
+:       sta $0400,x
+        sta $0500,x
+        sta $0600,x
+        sta $06E8,x
+        inx
+        bne :-
         ; the whole visible frame (as the shooter): PAL 35 lines above the
         ; 200 and 37 below, NTSC 12 and 11
         ldx #35
@@ -373,7 +391,11 @@ main:
 :       sta HUDTXT,x
         dex
         bpl :-
+.ifdef RACER_PROF
+        lda #3                          ; (as at 1 MHz)
+.else
         lda #2
+.endif
         sta eh
         jsr set_yk
 
@@ -419,44 +441,32 @@ main:
         sta ready
         sta stage
         sta e_steps
-.ifdef RACER_LOAD
-        sta load_n
-        sta load_n + 1
-        sta load_max
-        sta load_slow
-.endif
         jsr new_demo
 .ifdef RACER_PLAY
         jsr new_game
 .endif
         jsr first_step
-.ifdef RACER_EARLY
-  .if RACER_EARLY = 2
-        jsr early
-  .endif
-.endif
         jsr irq_on
-.ifdef RACER_EARLY
-  .if RACER_EARLY = 3
-        jsr early
-  .endif
-.endif
-        lda VICX_FRAME
-        sta lastf
 
 ; --- the main loop: one step --------------------------------------------------
 
 loop:
 :       lda ready                       ; the last step not shown yet
         bne :-
-        lda VICX_FRAME                  ; frames since the last step
-        tax
+        lda #1                          ; a step a frame at most with one-line
+        ldx eh                          ; entries, else one every two frames
+        cpx #2
+        bcc :+
+        lda #2
+:       sta minf
+:       lda fcount                      ; (frames, counted by IRQ A)
         sec
         sbc lastf
+        cmp minf
+        bcc :-
+        ldx fcount
         stx lastf
-        bne :+
-        lda #1
-:       cmp #4
+        cmp #4
         bcc :+
         lda #3
 :       sta dt
@@ -484,65 +494,48 @@ loop:
         jsr step_end
 .endif
         PCALL handover, 11
-        PCALL ptest, 12
-.ifdef RACER_EARLY
-  .if RACER_EARLY = 4
-        lda frame_c
-        cmp #100
-        bne :+
-        jsr early
-:
-  .endif
-.endif
-.ifdef RACER_LOAD
-        jsr load_line
-.endif
         jsr cpu_end
+.ifndef RACER_PROF                      ; (IRQs held off: the frames miscounted)
         jsr adapt
-.ifdef RACER_DBG
-        inc dbg_n
-        lda dbg_n
-        cmp #200
+.endif
+.ifdef RACER_HITS
+        inc dbg_n                       ; test: the hits in 600 steps
         bne :+
-  .if RACER_DBG = 1
-        lda nent
-  .elseif RACER_DBG = 2
-        lda has_math
-  .elseif RACER_DBG = 3
-        lda ri
-  .elseif RACER_DBG = 4
-        lda nvis
-  .elseif RACER_DBG = 5
-        lda ctrl_x8
-  .endif
+        inc dbg_n + 1
+:       lda dbg_n
+        cmp #<600
+        bne :+
+        lda dbg_n + 1
+        cmp #>600
+        bne :+
+        lda hits
         sta $D7FF
 :
 .endif
         jmp loop
 
 ; The road's detail follows the CPU: an entry is two raster lines to start
-; with, three when a step takes three frames or more (at 1 MHz, 25 steps a
-; second then), and a line less when four steps in a row took a frame each
-; (a fast CPU: the Ultimate's turbo).
-adapt:  lda dt
-        cmp #1
+; with; three as soon as a step overruns (at 1 MHz: 25 steps a second
+; then), and a line less after 16 steps in a row that ended within the
+; frame they started in (a light stretch of road, or a fast CPU: the
+; Ultimate's turbo, where one-line entries come at 50 steps a second).
+adapt:  lda fcount                      ; frames this step took
+        sec
+        sbc lastf
         bne @slow
-        lda eh                          ; a step a frame: more detail
-        cmp #1
-        beq @rts
         inc e_steps
         lda e_steps
-        cmp #4
+        cmp #16
         bcc @rts
         ldx eh
         dex
         bne @set
-@slow:  lda #0
-        sta e_steps
-        lda dt
-        cmp #3
-        bcc @rts
-        ldx eh                          ; three frames or more: less
+        beq @rts
+@slow:  ldx #0
+        stx e_steps
+        cmp minf
+        bcc @rts                        ; within its frames
+        ldx eh
         cpx #3
         beq @rts
         inx
@@ -609,6 +602,14 @@ handover:
         lda skyx + 2
         and #$0F
         sta p_skyx + 1
+        ldy nent                        ; the top entry's scroll, for IRQ A
+        dey
+        lda (bx_exl),y
+        sta p_top
+        lda (bx_exh),y
+        sta p_top + 1
+        lda (bx_eyl),y
+        sta p_top + 2
         lda bufw
         eor #1
         sta bufw
@@ -650,27 +651,6 @@ first_step:
         sta ready
         rts
 
-.ifdef RACER_EARLY
-early:  sei
-        lda #$FF
-        sta $DD04
-        sta $DD05
-        lda #%00010001
-        sta $DD0E
-        ldy #4
-        ldx #0
-:       dex
-        bne :-
-        dey
-        bne :-
-        lda #0
-        sta $DD0E
-        sec
-        lda #$FF
-        sbc $DD05
-        sta $D7FF
-:       jmp :-
-.endif
 .ifdef RACER_STEP
 ; Test build: steps 64-4095 (most of a lap): the most cycles a step took,
 ; interrupts and all (CIA 2's timer A), / 256 as VICE's exit code (two PAL
@@ -715,17 +695,6 @@ step_end:
   .endif
         sta $D7FF
 @no:    rts
-.endif
-.ifdef RACER_PROF
-ptest:  ldy #4                          ; 4 * 256 * 5 = 5120 cycles
-        ldx #0
-:       dex
-        bne :-
-        dey
-        bne :-
-        rts
-.else
-ptest:  rts
 .endif
 .ifdef RACER_PROF
 ; Test build: the cycles call RACER_PROF of the main loop takes (with
@@ -779,17 +748,6 @@ prof_end:
         lda #$FF
         sbc $DD05
         sta prof_t + 1
-.ifdef RACER_ONE
-        lda prof_n
-        cmp #100
-        bne :+
-        lda prof_t                      ; / 128
-        asl
-        lda prof_t + 1
-        rol
-        sta $D7FF
-:
-.endif
         clc
         lda prof_s
         adc prof_t
@@ -813,41 +771,6 @@ prof_end:
 @skip:  rts
 .endif
 
-.ifdef RACER_LOAD
-; Test build: the highest raster line a step's work ended on (halved), and
-; the steps that took three frames or more; after 600 steps, the exit code.
-load_line:
-        lda dt
-        cmp #3
-        bcc :+
-        inc load_slow
-:       lda $D011
-        asl
-        lda $D012
-        ror
-        cmp load_max
-        bcc :+
-        sta load_max
-:       inc load_n
-        bne :+
-        inc load_n + 1
-:       lda load_n + 1
-        cmp #>600
-        bne @no
-        lda load_n
-        cmp #<600
-        bne @no
-        lda load_slow
-        beq :+
-        clc
-        adc #200
-        bcc @out
-        lda #255
-        bne @out
-:       lda load_max
-@out:   sta $D7FF
-@no:    rts
-.endif
 
 ; --- interrupts -------------------------------------------------------------------
 
@@ -896,6 +819,11 @@ take:   ldx p_buf
         sta a_eh
         lda p_line
         sta a_line
+        ldx #2
+:       lda p_top,x
+        sta a_top,x
+        dex
+        bpl :-
         ldx #3
 :       lda p_skyx,x
         sta a_skyx,x
@@ -915,7 +843,14 @@ irq_a:
         lda ctrl_sky
         sta VICX_CTRL
         lda #$1B                        ; (the road's first line is below 256)
-        sta $D011
+        ldx fld                         ; without X8: no badline on the line
+        beq :+                          ; before the road
+        lda a_line
+        clc
+        adc #1
+        and #7
+        ora #$18
+:       sta $D011
         lda late                        ; PAL: the step's sprite table now;
         beq :+                          ; it is latched at line 0
         jsr send
@@ -937,7 +872,16 @@ irq_a:
         inx
         cpx #4
         bne :-
+        lda #<(VICX_LAYER1 + VICX_L_SCROLLX)    ; layer 1 (off up here): the
+        sta VICX_P1_ADDRL               ; road's top entry already, in case
+        lda a_top                       ; its IRQ is late
+        sta VICX_P1_DATA
+        lda a_top + 1
+        sta VICX_P1_DATA
+        lda a_top + 2
+        sta VICX_P1_DATA
         jsr music
+        inc fcount
         lda a_line
         sta $D012
         lda #<irq_first
@@ -969,6 +913,8 @@ irq_first:
         sta $FFFF
         lda a_line
         sta nextl
+        lda #0
+        sta d11hi
         ldx a_n
         dex
         jmp ie_put
@@ -997,11 +943,37 @@ ie_eyl = *
         sta nextl
         sta $D012
         bcc :+
-        lda #$9B                        ; (past line 255)
+        lda #$80                        ; (past line 255)
+        sta d11hi
+        lda #$9B
         sta $D011
-:       lda irq_sa
+:       lda fld
+        bne ie_fld
+        lda irq_sa
         ldx irq_sx
         rti
+ie_chk: lda nextl                       ; (without X8) already there: that
+        sec                             ; entry now, or its IRQ would never
+        sbc $D012                       ; come
+        beq :+
+        bmi :+
+        lda irq_sa
+        ldx irq_sx
+        rti
+:       ldx eidx
+        jmp ie_put
+; Without X8 (no badlines), the VIC-II's Y scroll is set so that none of
+; the lines up to the next entry's is a badline, which would hold the CPU
+; for 40 cycles and make an entry's writes late (the VIC-II shows nothing
+; but spaces and its idle byte anyway).
+ie_fld: lda nextl
+        clc
+        adc #1
+        and #7
+        ora #$18
+        ora d11hi
+        sta $D011
+        jmp ie_chk
 ; After the last entry: a step waiting sends its sprite table (it is
 ; latched at the start of the next frame, where IRQ A takes the rest);
 ; then IRQ A.
@@ -2272,6 +2244,21 @@ pilot:  lda #JOY_FIRE
         bpl :--
         sty tlane
 @keep:  ldy tlane
+.ifdef RACER_PLAY
+  .if RACER_PLAY = 2                    ; test: into the lane with the least room
+        ldy #0
+        ldx #2
+:       lda room,x
+        cmp room,y
+        bcs :+
+        txa
+        tay
+:       dex
+        bpl :--
+  .elseif RACER_PLAY = 3                ; test: on the grass, among the objects
+        ldy #3
+  .endif
+.endif
         lda lane_lo,y                   ; steer to the lane, against the
         sec                             ; push of the curve
         sbc platl
@@ -2395,7 +2382,8 @@ collide:
 @no:    rts
 
 ; Hit object X.
-hit:    lda #25
+hit:    inc hits
+        lda #25
         sta hit_t
         lda o_kind,x
         cmp #OT_CAR
@@ -3465,8 +3453,8 @@ glyph:  lda #0
 .rodata
 
 quarter: .byte 0, 64, 128, 192
-lane_lo: .byte <-LANE, 0, <LANE
-lane_hi: .byte >-LANE, 0, >LANE
+lane_lo: .byte <-LANE, 0, <LANE, <370       ; (and the grass, for a test)
+lane_hi: .byte >-LANE, 0, >LANE, >370
 buf_exl: .byte >EXL0, >EXL1
 buf_exh: .byte >EXH0, >EXH1
 buf_eyl: .byte >EYL0, >EYL1
@@ -3527,6 +3515,8 @@ scr_h:      .res 2              ; the window's height
 rtop:       .res 1              ; the raster line of its top
 ra_line:    .res 1              ; IRQ A's line (low byte)
 ra_d011:    .res 1              ; and $D011 for it
+fld:        .res 1              ; no X8: badlines kept out of the road
+d11hi:      .res 1              ; $80 once the road's lines pass 255
 late:       .res 1              ; PAL: IRQ A below the window
 fps_sec:    .res 1              ; frames a second
 eh:         .res 1              ; lines an entry
@@ -3535,7 +3525,9 @@ nemax:      .res 1              ; entries at most
 nent:       .res 1              ; entries this step
 bufw:       .res 1              ; the buffer being written
 ready:      .res 1              ; a step waits for IRQ A
-lastf:      .res 1
+lastf:      .res 1              ; fcount when this step started
+fcount:     .res 1              ; frames (IRQ A)
+minf:       .res 1              ; frames a step at least
 p_buf:      .res 1              ; for IRQ A
 p_n:        .res 1
 p_eh:       .res 1
@@ -3543,12 +3535,14 @@ p_line:     .res 1
 p_trig:     .res 1
 p_skyx:     .res 2              ; (then p_skyy: copied as four)
 p_skyy:     .res 2
-a_n:        .res 1              ; IRQ B's
+a_n:        .res 1              ; the road IRQs'
 a_eh:       .res 1
 a_line:     .res 1
 a_trig:     .res 1
 a_skyx:     .res 2
 a_skyy:     .res 2
+a_top:      .res 3              ; the top entry's scroll
+p_top:      .res 3
 mf:         .res 2              ; the music's frame
 RB:         .res NREG           ; the regions
 RKL:        .res NREG
@@ -3572,6 +3566,7 @@ state_t:    .res 1
 tsec:       .res 1              ; the clock
 tfr:        .res 1
 crash:      .res 1              ; frames of a spin
+hits:       .res 1              ; (for the tests)
 hit_t:      .res 1              ; no hits for a while after one
 stk:        .res 1
 fire_prev:  .res 1
@@ -3622,16 +3617,11 @@ o_grp:      .res NOBJ
 o_hits:     .res NOBJ
 o_vis:      .res NOBJ           ; shown last step
 o_rr:       .res NOBJ           ; its depth row then
-.ifdef RACER_DBG
-dbg_n:      .res 1
+.ifdef RACER_HITS
+dbg_n:      .res 2
 .endif
 .if .defined(RACER_PROF) .or .defined(RACER_STEP)
 prof_n:     .res 2
 prof_t:     .res 2
 prof_s:     .res 3
-.endif
-.ifdef RACER_LOAD
-load_n:     .res 2
-load_max:   .res 1
-load_slow:  .res 1
 .endif
