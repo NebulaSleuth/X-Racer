@@ -192,6 +192,9 @@ pl      = $49                   ; compute: B, 8.8
 ph      = $4A
 clev    = $4B                   ; compute: the level now
 dlev    = $4C
+pvl     = $4D                   ; compute: the last entry's scroll X
+pvh     = $4E
+lp      = $4F                   ; 2: compute: the last entry
 nlo     = $34                   ; binary search
 nhi     = $35
 rr      = $36                   ; an object's depth row
@@ -1377,7 +1380,14 @@ next_seg:
 ; and its direction continuous (the unit tables cu and cu2: 500 / r and
 ; 500 / r^2).  So a curve far ahead already swings the road's far end
 ; aside, as it should, and grows as it comes.  About 145 cycles an entry.
+;
+; Near the horizon (above SCUT) a curve moves the road sideways faster than
+; the road is wide, and three-line entries would stop touching: there an
+; entry's centre moves from the last one's by r pixels at most (the road
+; is 3 r wide), so the far road stays one piece (@lfar).
 compute:
+        lda #$2C                        ; (BIT: no limit below SCUT)
+        sta @lim
         ldx bufw
         lda #0
         sta bx_exl
@@ -1444,7 +1454,8 @@ compute:
         lda linh
 @qth:   adc cq_hi,y
         sta sxh
-        lda zl,y                        ; the stripe: bit 6 of the depth plus
+@lim:   bit @lfar                       ; (JMP above SCUT)
+@lret:  lda zl,y                        ; the stripe: bit 6 of the depth plus
         adc pos0                        ; the car's place
         tay
         lda sxh
@@ -1492,6 +1503,42 @@ compute:
         sta sxl
         sta sxh
         jmp @strp
+@lfar:  sec                             ; scroll X - the last entry's
+        lda sxl
+        sbc pvl
+        sta t0
+        lda sxh
+        sbc pvh
+        bmi @lneg
+        bne @lpos
+        lda t0
+        cmp slim,y
+        bcc @lok
+@lpos:  clc                             ; more than r to the right
+        lda pvl
+        adc slim,y
+        sta sxl
+        lda pvh
+        adc #0
+        sta sxh
+        jmp @lok
+@lneg:  cmp #$FF
+        bne @lng2
+        lda t0
+        cmp snlim,y
+        bcs @lok
+@lng2:  sec                             ; more than r to the left
+        lda pvl
+        sbc slim,y
+        sta sxl
+        lda pvh
+        sbc #0
+        sta sxh
+@lok:   lda sxl
+        sta pvl
+        lda sxh
+        sta pvh
+        jmp @lret
 ; The next row to stop at (rbn): the region's end (rbreal) or, with
 ; stripes, SCUT.
 @newreg:
@@ -1611,6 +1658,23 @@ compute:
         sta stron
         lda #>STR0
         sta @strp + 2
+        txa                             ; the limit from here: the last
+        beq @nxt                        ; entry's scroll X to start from
+        tay
+        dey
+        lda #0
+        sta lp
+        lda @exl + 2
+        sta lp + 1
+        lda (lp),y
+        sta pvl
+        lda @exh + 2
+        sta lp + 1
+        lda (lp),y
+        and #3                          ; (without the stripe bit)
+        sta pvh
+        lda #$4C                        ; JMP
+        sta @lim
 @nxt:   lda rbreal                      ; the next stop
         ldy stron
         beq :+
@@ -1619,6 +1683,17 @@ compute:
         lda #SCUT
 :       sta rbn
         jmp @ent
+
+; The most an entry's centre moves from the last one above SCUT: r pixels
+; (at least 2); snlim the same for a move to the left (256 - it).
+slim:
+.repeat SCUT, i
+        .byte (i < 2) * 2 + (i >= 2) * i
+.endrepeat
+snlim:
+.repeat SCUT, i
+        .byte 256 - ((i < 2) * 2 + (i >= 2) * i)
+.endrepeat
 
 ; --- maths: the maths unit where the build has it -----------------------------------
 
