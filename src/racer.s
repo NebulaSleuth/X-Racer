@@ -1518,7 +1518,8 @@ compute:
 :       tay
         sbc YK,x                        ; scroll Y: row r on the entry's line
 @eyl:   sta EYL0,x
-        clc                             ; scroll X: lin + the curve's A / r
+        lda linf                        ; scroll X: lin (rounded) + the
+        asl                             ; curve's A / r
         lda linl
 @qtl:   adc cq_lo,y
         sta sxl
