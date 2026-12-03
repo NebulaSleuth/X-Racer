@@ -1393,6 +1393,11 @@ next_seg:
 compute:
         lda #$2C                        ; (BIT: no limit below SCUT)
         sta @lim
+        sta @kr                         ; (BIT: the step not ramping)
+        lda #6                          ; ramps of 32, 16, 8 entries
+        sec
+        sbc eh
+        sta ksh
         ldx bufw
         lda #0
         sta bx_exl
@@ -1482,7 +1487,8 @@ compute:
         bcc @end
         cmp #3                          ; (rows 0-2: hardly a road)
         bcc @end
-        clc                             ; lin += dlin
+@kr:    bit @kstep                      ; (JMP while the step ramps)
+@kret:  clc                             ; lin += dlin
         lda linf
 @dl:    adc #0
         sta linf
@@ -1497,6 +1503,23 @@ compute:
         bcc @ent
 @end:   stx nent
         rts
+@kstep: dec kn                          ; the step ramps: k += kd, the last
+        beq @klast                      ; time k = the target
+        clc
+        lda @kl + 1
+        adc kd
+        sta @kl + 1
+        lda @kh + 1
+        adc kd + 1
+        sta @kh + 1
+        jmp @kret
+@klast: lda kt
+        sta @kl + 1
+        lda kt + 1
+        sta @kh + 1
+        lda #$2C                        ; (BIT)
+        sta @kr
+        jmp @kret
 @clamp: lda sxh                         ; (scroll X 0-640: the road in sight)
         bmi :+
         lda #$80                        ; past 640
@@ -1552,10 +1575,47 @@ compute:
         bcc :+
         jmp @strc
 :       ldy ri
+        ; the depth step: from the first region at once; after that it
+        ; ramps to the region's over 1 << ksh entries (about 32 lines), so
+        ; that a hill's crest and foot are round, not a corner
         lda RKL,y
-        sta @kl + 1
+        sta kt
+        sec
+        sbc @kl + 1
+        sta t0
         lda RKH,y
+        sta kt + 1
+        sbc @kh + 1
+        sta t1
+        cpy #0
+        beq @kset
+        ora t0
+        beq @kok                        ; (the same step)
+        ldy ksh
+:       lda t1                          ; kd = (target - k) >> ksh
+        cmp #$80
+        ror t1
+        ror t0
+        dey
+        bne :-
+        lda t0
+        sta kd
+        lda t1
+        sta kd + 1
+        lda #1
+        ldy ksh
+:       asl
+        dey
+        bne :-
+        sta kn
+        lda #$4C                        ; (JMP)
+        sta @kr
+        bne @kok
+@kset:  lda kt
+        sta @kl + 1
+        lda kt + 1
         sta @kh + 1
+@kok:   ldy ri
         lda RB,y
         sta rbreal
         lda RL,y                        ; dL: the change of level
@@ -3690,6 +3750,10 @@ RL:         .res NREG
 RVL:        .res NREG
 RVH:        .res NREG
 plat15:     .res 2
+kt:         .res 2              ; (compute) the depth step's ramp: its target,
+kd:         .res 2              ; its change an entry,
+kn:         .res 1              ; the entries left,
+ksh:        .res 1              ; and its length (1 << ksh entries)
 far:        .res 1
 blk:        .res 1
 si:         .res 1              ; the car's segment
