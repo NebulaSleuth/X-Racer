@@ -63,6 +63,8 @@
 ;                   takes, interrupts off, averaged, / 128; with RACER_PMAX
 ;                   the most of steps 64-4095, / 256
 ;   RACER_V1        ignores CAP_FEAT2 (badlines on, the maths in software)
+;   RACER_EH=n      entries of n lines, fixed (no adapt): to compare the
+;                   road's steps (1 at 1 MHz: the IRQs cannot keep up)
 
 NEED_XRAM_MB = 2
 NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FEAT_WINDOWS
@@ -399,7 +401,9 @@ main:
 :       sta HUDTXT,x
         dex
         bpl :-
-.ifdef RACER_PROF
+.ifdef RACER_EH
+        lda #RACER_EH                   ; (test: a fixed entry height)
+.elseif .defined(RACER_PROF)
         lda #3                          ; (as at 1 MHz)
 .else
         lda #2
@@ -503,7 +507,7 @@ loop:
 .endif
         PCALL handover, 11
         jsr cpu_end
-.ifndef RACER_PROF                      ; (IRQs held off: the frames miscounted)
+.if .not (.defined(RACER_PROF) .or .defined(RACER_EH))  ; (PROF: IRQs held off, the frames miscounted)
         jsr adapt
 .endif
 .ifdef RACER_HITS
@@ -942,8 +946,9 @@ ie_eyl = *
         sta VICX_P1_DATA
         lda #$01
         sta $D019
-        dex
-        bmi ie_last
+        dex                             ; (one-line entries: up to 232, so
+        cpx #$FF                        ; not BMI)
+        beq ie_last
         stx eidx
         lda nextl                       ; the next entry's line
         clc
