@@ -49,7 +49,8 @@
 ; steps, copied from XRAM.  The timer gains time at each checkpoint; at 0,
 ; TIME UP and back to the demo, which drives itself.  Joystick in port 2
 ; (fire or up: accelerate, down: brake), or the keys A and D (steer), W or
-; space (accelerate) and S (brake).
+; space (accelerate) and S (brake).  P pauses (the picture stays) and
+; goes on.
 ;
 ; Test builds (VICX_DEMO_DEFS; the exit code comes through VICE's
 ; -debugcart):
@@ -75,11 +76,7 @@ NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FE
 HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
-.ifdef RACER_TURBO
-LD_IN        = $3F00                ; (test: a longer program)
-.else
-LD_IN        = $3E00                ; the loader's buffer, above this program
-.endif
+LD_IN        = $3F00                ; the loader's buffer, above this program
 .include "demo.inc"
 .include "assets.inc"
 .include "tables.inc"
@@ -473,6 +470,16 @@ main:
 loop:
 :       lda ready                       ; the last step not shown yet
         bne :-
+        jsr pkey                        ; P: pause until P again (the IRQs
+        bcc p_run                       ; go on showing the last step)
+p_hold: lda fcount                      ; (a look a frame)
+:       cmp fcount
+        beq :-
+        jsr pkey
+        bcc p_hold
+        lda fcount                      ; (the pause is not a slow step)
+        sta lastf
+p_run:
 .ifdef RACER_TURBO
         lda tstep                       ; (test: stop at step n)
         cmp #<RACER_TURBO
@@ -2591,6 +2598,24 @@ sticks:
         sta joy
         rts
 
+; C = 1 when the key P has just gone down (column 5, row 1).  Uses A, X.
+pkey:   lda #$FF
+        sta $DC02
+        lda #$DF
+        sta $DC00
+        lda $DC01
+        ldx #0
+        stx $DC02
+        and #$02
+        eor #$02                        ; 2: down
+        tax
+        lda p_was
+        stx p_was
+        eor #$02                        ; 2: it was up
+        and p_was
+        cmp #2
+        rts
+
 ; --- collisions ------------------------------------------------------------------------
 
 ; The collision list of the frame just shown: the car's entries against an
@@ -3780,6 +3805,7 @@ bufw:       .res 1              ; the buffer being written
 ready:      .res 1              ; a step waits for IRQ A
 lastf:      .res 1              ; fcount when this step started
 fcount:     .res 1              ; frames (IRQ A)
+p_was:      .res 1              ; P down last look (2)
 minf:       .res 1              ; frames a step at least
 p_buf:      .res 1              ; for IRQ A
 p_n:        .res 1
