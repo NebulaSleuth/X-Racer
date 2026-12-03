@@ -76,7 +76,8 @@ NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FE
 HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
-LD_IN        = $3F00                ; the loader's buffer, above this program
+LD_IN        = $4000                ; the loader's buffer, above this program
+LD_OUT       = $6100                ; (to $80FF: nothing else uses $6000-$80FF)
 .include "demo.inc"
 .include "assets.inc"
 .include "tables.inc"
@@ -1209,14 +1210,71 @@ track:
         stx si
         jmp @find
 @found:
-        ; the camera's slope: gcam += (slope * 256 - gcam) / 8, once a frame
-        ldx dt
-@cam:   ldy si
-        sec                             ; slope * 256 - gcam
+        ; the road's slope where the car is: from the last segment's to this
+        ; one's over the first two blocks (2048 units), as the view draws it
+        ; (compute), so a hill's foot and crest come gradually: tg (8.8) =
+        ; last * 256 + (this - last) * f, f = the way in / 8 (0-255)
+        ldy si
+        lda blk
+        sec
+        sbc seg_blk,y
+        cmp #2
+        bcs @tgfull
+        asl                             ; f: (block (0-1) * 4 + (pos1 & 3))
+        asl                             ; * 32 + pos0 / 8
+        sta t0
+        lda pos1
+        and #3
+        ora t0
+        asl
+        asl
+        asl
+        asl
+        asl
+        sta t0
+        lda pos0
+        lsr
+        lsr
+        lsr
+        ora t0
+        sta mB
         lda #0
+        sta mB + 1
+        ldx si                          ; the last segment
+        dex
+        bpl :+
+        ldx #NSEG - 1
+:       lda seg_g,y                     ; this - last
+        sec
+        sbc seg_g,x                     ; (-63..63: no overflow)
+        sta mA
+        and #$80
+        beq :+
+        lda #$FF
+:       sta mA + 1
+        stx t2
+        jsr mul16
+        ldx t2
+        lda mR
+        sta tg
+        lda seg_g,x
+        clc
+        adc mR + 1
+        sta tg + 1
+        jmp @tgok
+@tgfull:
+        lda #0
+        sta tg
+        lda seg_g,y
+        sta tg + 1
+@tgok:
+        ; the camera's slope follows: gcam += (tg - gcam) / 8, once a frame
+        ldx dt
+@cam:   sec                             ; tg - gcam
+        lda tg
         sbc gcam
         sta t0
-        lda seg_g,y
+        lda tg + 1
         sbc gcam + 1
         sta t1
         ldy #3
@@ -1344,49 +1402,21 @@ regions:
         sbc t0
         sta zb + 1
         stx t3                          ; t3: the segment
+        lda tg                          ; k0: the depth step for the slope
+        asl                             ; under the car (tg, rounded): the
+        lda tg + 1                      ; road starts with it (compute)
+        adc #0
+        jsr kof
+        lda mB
+        sta k0
+        lda mB + 1
+        sta k0 + 1
         ldx #0                          ; X: the region
 @reg:   ldy t3
         ; the depth step: the slope against the camera's, from ktab; times eh
         lda seg_g,y
-        sec
-        sbc gcam + 1
-        bvc :+
-        eor #$80                        ; (overflowed: the sign is wrong)
-:       bmi @neg
-        cmp #32
-        bcc @sl
-        lda #31
-        bne @sl
-@neg:   cmp #<-32
-        bcs @sl
-        lda #<-32
-@sl:    clc
-        adc #32
-        tay
-        lda ktab_lo,y
-        sta mB
-        lda ktab_hi,y
-        sta mB + 1
-        lda eh                          ; times the entry's lines
-        cmp #2
-        bcc @k1
+        jsr kof
         lda mB
-        sta t0
-        lda mB + 1
-        sta t1
-        asl mB
-        rol mB + 1
-        lda eh
-        cmp #3
-        bne @k1
-        clc
-        lda mB
-        adc t0
-        sta mB
-        lda mB + 1
-        adc t1
-        sta mB + 1
-@k1:    lda mB
         sta RKL,x
         lda mB + 1
         sta RKH,x
@@ -1464,6 +1494,49 @@ regions:
         sta RB,x
         rts
 
+; mB = the depth step an entry (8.8) for a road of slope A (signed):
+; ktab of the slope against the camera's, times eh.  Uses A, Y, t0, t1.
+kof:
+        sec
+        sbc gcam + 1
+        bvc :+
+        eor #$80                        ; (overflowed: the sign is wrong)
+:       bmi @neg
+        cmp #32
+        bcc @sl
+        lda #31
+        bne @sl
+@neg:   cmp #<-32
+        bcs @sl
+        lda #<-32
+@sl:    clc
+        adc #32
+        tay
+        lda ktab_lo,y
+        sta mB
+        lda ktab_hi,y
+        sta mB + 1
+        lda eh                          ; times the entry's lines
+        cmp #2
+        bcc @rts
+        lda mB
+        sta t0
+        lda mB + 1
+        sta t1
+        asl mB
+        rol mB + 1
+        lda eh
+        cmp #3
+        bne @rts
+        clc
+        lda mB
+        adc t0
+        sta mB
+        lda mB + 1
+        adc t1
+        sta mB + 1
+@rts:   rts
+
 ; Y = the segment after segment X.
 next_seg:
         txa
@@ -1501,10 +1574,14 @@ compute:
         lda #$2C                        ; (BIT: no limit below SCUT)
         sta @lim
         sta @kr                         ; (BIT: the step not ramping)
-        lda #6                          ; ramps of 32, 16, 8 entries
-        sec
+        lda #6                          ; (for the ramps' lengths)
+        clc
+        adc eh
+        sta ksb
+        lda #8                          ; at most 128, 64, 32 entries (the
+        sec                             ; cycles at 1 MHz)
         sbc eh
-        sta ksh
+        sta kmax
         ldx bufw
         lda #0
         sta bx_exl
@@ -1683,10 +1760,15 @@ compute:
         bcc :+
         jmp @strc
 :       ldy ri
-        ; the depth step: from the first region at once; after that it
-        ; ramps to the region's over 1 << ksh entries (about 32 lines), so
-        ; that a hill's crest and foot are round, not a corner
-        lda RKL,y
+        ; the depth step: it starts as the road's under the car (k0, its
+        ; slope blended in track) and ramps to each region's over about
+        ; 2048 units of road, so a hill's crest and foot are round
+        bne :+                          ; (the first: from k0, under the car)
+        lda k0
+        sta @kl + 1
+        lda k0 + 1
+        sta @kh + 1
+:       lda RKL,y
         sta kt
         sec
         sbc @kl + 1
@@ -1695,10 +1777,26 @@ compute:
         sta kt + 1
         sbc @kh + 1
         sta t1
-        cpy #0
-        beq @kset
         ora t0
         beq @kok                        ; (the same step)
+        ; over 2048 units of road: about r * r / 32 lines here, so 1 << ksh
+        ; entries, ksh = 2 * (r's bits) - 6 - eh, kept within 1 to 8 - eh
+        lda rh
+        ldy #0
+:       iny
+        lsr
+        bne :-
+        tya
+        asl
+        sec
+        sbc ksb
+        beq @k1
+        bpl :+
+@k1:    lda #1
+:       cmp kmax
+        bcc :+
+        lda kmax
+:       sta ksh
         ldy ksh
 :       lda t1                          ; kd = (target - k) >> ksh
         cmp #$80
@@ -1718,11 +1816,6 @@ compute:
         sta kn
         lda #$4C                        ; (JMP)
         sta @kr
-        bne @kok
-@kset:  lda kt
-        sta @kl + 1
-        lda kt + 1
-        sta @kh + 1
 @kok:   ldy ri
         lda RB,y
         sta rbreal
@@ -3882,10 +3975,14 @@ kt:         .res 2              ; (compute) the depth step's ramp: its target,
 kd:         .res 2              ; its change an entry,
 kn:         .res 1              ; the entries left,
 ksh:        .res 1              ; and its length (1 << ksh entries)
+ksb:        .res 1              ; 6 + eh
+kmax:       .res 1              ; 8 - eh
 far:        .res 1
 blk:        .res 1
 si:         .res 1              ; the car's segment
 gcam:       .res 2              ; the camera's slope, 8.8
+tg:         .res 2              ; the road's slope where the car is, 8.8
+k0:         .res 2              ; the depth step there
 cent:       .res 2              ; the curve's push a frame
 skyx:       .res 3              ; the sky's scroll X, 16.8
 stage:      .res 1
