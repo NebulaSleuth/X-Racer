@@ -189,7 +189,7 @@ sv      = $2C
 irq_sa  = $2D
 irq_sx  = $2E
 irq_sy  = $2F
-mptr    = $30                   ; 2: (IRQ) the music frame in window 1
+mptr    = $30                   ; 2: (IRQ) the music frame's XRAM address
 stron   = $32
 rbreal  = $33
 linf    = $46                   ; compute: lin, 16.8
@@ -835,8 +835,6 @@ irq_on:
         lda #$01
         sta $D019
         sta $D01A
-        lda #VICX_SLOT_6000 | VICX_SLOT_ON      ; window 1: the music
-        sta VICX_W1_SLOT
         lda #0
         sta mf
         sta mf + 1
@@ -1074,14 +1072,27 @@ send:   lda ready
         bne @no
         lda VICX_DMA_CMD
         bmi @no                         ; busy: next frame
-        lda #<(VICX_DMADESC + 1 * 32 + VICX_D_SRC + 1)
-        sta VICX_P1_ADDRL
-        lda #>(VICX_DMADESC + 1 * 32 + VICX_D_SRC + 1)
-        sta VICX_P1_ADDRM
-        lda #^(VICX_DMADESC + 1 * 32 + VICX_D_SRC + 1) | VICX_STEP_1
-        sta VICX_P1_ADDRH
+        lda #VICX_DMA_SRC_C64 | VICX_DMA_DST_VRAM       ; (descriptor 1 is
+        jsr d1_set                                      ; the music's too)
+        lda #0
+        sta VICX_P1_DATA
         ldx p_buf
         lda buf_spr,x
+        sta VICX_P1_DATA
+        lda #0
+        sta VICX_P1_DATA
+        sta VICX_P1_DATA
+        lda #<VICX_SPRITES
+        sta VICX_P1_DATA
+        lda #>VICX_SPRITES
+        sta VICX_P1_DATA
+        lda #^VICX_SPRITES
+        sta VICX_P1_DATA
+        lda #0
+        sta VICX_P1_DATA
+        lda #<(NSPR * 8)
+        sta VICX_P1_DATA
+        lda #>(NSPR * 8)
         sta VICX_P1_DATA
         lda #1
         sta VICX_DMA_CMD
@@ -1089,31 +1100,66 @@ send:   lda ready
         sta ready
 @no:    rts
 
+;(IRQ) Port 1 at descriptor 1's flags (+1), stepping, and A there.
+d1_set: ldx #<(VICX_DMADESC + 1 * 32 + VICX_D_FLAGS)
+        stx VICX_P1_ADDRL
+        ldx #>(VICX_DMADESC + 1 * 32 + VICX_D_FLAGS)
+        stx VICX_P1_ADDRM
+        ldx #^(VICX_DMADESC + 1 * 32 + VICX_D_FLAGS) | VICX_STEP_1
+        stx VICX_P1_ADDRH
+        sta VICX_P1_DATA
+        rts
+
 ; One frame of the music (racer.mus, rendered by tools/sound/sidplay.py:
-; 32 bytes a frame) through window 1 at $6000, into the SID; it loops.
-music:  lda mf + 1
-        clc
-        adc #<(MUSIC >> 13)
-        sta VICX_W1_PAGEL
-        lda #>(MUSIC >> 13)
-        adc #0
-        sta VICX_W1_PAGEH
-        lda mf
-        lsr
-        lsr
-        lsr
-        clc
-        adc #$60
-        sta mptr + 1
-        lda mf
-        asl
-        asl
-        asl
-        asl
-        asl
+; 32 bytes a frame, 25 of them the SID's registers) into the SID; it loops.
+; The frame comes from XRAM by DMA (descriptor 1) into mbuf: the CPU halts
+; while it runs, so it is there at the next instruction.  (Not through an
+; XRAM window: those fail in the Ultimate's turbo.)  Uses A, X, Y.
+music:  lda VICX_DMA_CMD                ; a DMA of the main program's first
+        bmi music                       ; (a start while busy is ignored)
+        lda #VICX_DMA_SRC_XRAM | VICX_DMA_DST_C64
+        jsr d1_set
+        lda #0                          ; MUSIC + mf * 32: (mf * 256) / 8
         sta mptr
+        lda mf
+        sta mptr + 1
+        lda mf + 1
+        ldx #3
+:       lsr
+        ror mptr + 1
+        ror mptr
+        dex
+        bne :-
+        tay                             ; (the high byte)
+        lda mptr
+        clc
+        adc #<MUSIC
+        sta VICX_P1_DATA
+        lda mptr + 1
+        adc #>MUSIC
+        sta VICX_P1_DATA
+        tya
+        adc #^MUSIC
+        sta VICX_P1_DATA
+        lda #0
+        sta VICX_P1_DATA
+        lda #<mbuf                      ; to mbuf
+        sta VICX_P1_DATA
+        lda #>mbuf
+        sta VICX_P1_DATA
+        lda #0
+        sta VICX_P1_DATA
+        sta VICX_P1_DATA
+        lda #25                         ; 25 bytes
+        sta VICX_P1_DATA
+        lda #0
+        sta VICX_P1_DATA
+        lda #1
+        sta VICX_DMA_CMD
+:       lda VICX_DMA_CMD                ; (done already: the CPU was held)
+        bmi :-
         ldy #24
-:       lda (mptr),y
+:       lda mbuf,y
         sta $D400,y
         dey
         bpl :-
@@ -3824,6 +3870,7 @@ a_skyy:     .res 2
 a_top:      .res 3              ; the top entry's scroll
 p_top:      .res 3
 mf:         .res 2              ; the music's frame
+mbuf:       .res 25             ; its SID registers, from XRAM
 RB:         .res NREG           ; the regions
 RKL:        .res NREG
 RKH:        .res NREG
