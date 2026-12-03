@@ -56,6 +56,10 @@
 ;   RACER_PLAY      a game at once, driven by the autopilot (=2: into the
 ;                   traffic, =3: on the grass among the roadside objects)
 ;   RACER_HITS      exit code: the collisions in 600 steps
+;   RACER_TURBO=n   with RACER_EH=1, turbo's road at 1 MHz: the game stops
+;                   at step n (t_frz) and the road IRQs write every third
+;                   entry, a different third each frame, so three frames
+;                   in a row hold every line as turbo shows it
 ;   RACER_STEP      exit code: the most cycles a step of steps 64-4095
 ;                   took, interrupts and all, / 256 (=2: the steps that
 ;                   took three frames or more)
@@ -71,7 +75,11 @@ NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FE
 HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
+.ifdef RACER_TURBO
+LD_IN        = $3F00                ; (test: a longer program)
+.else
 LD_IN        = $3E00                ; the loader's buffer, above this program
+.endif
 .include "demo.inc"
 .include "assets.inc"
 .include "tables.inc"
@@ -465,6 +473,19 @@ main:
 loop:
 :       lda ready                       ; the last step not shown yet
         bne :-
+.ifdef RACER_TURBO
+        lda tstep                       ; (test: stop at step n)
+        cmp #<RACER_TURBO
+        bne :+
+        lda tstep + 1
+        cmp #>RACER_TURBO
+        bne :+
+t_frz:  jmp t_frz
+:       inc tstep
+        bne :+
+        inc tstep + 1
+:
+.endif
         lda #1                          ; a step a frame at most with one-line
         ldx eh                          ; entries, else one every two frames
         cpx #2
@@ -828,6 +849,9 @@ take:   ldx p_buf
         lda p_n
         sta a_n
         lda p_eh
+.ifdef RACER_TURBO
+        lda #3                          ; (test: every third entry)
+.endif
         sta a_eh
         lda p_line
         sta a_line
@@ -894,7 +918,19 @@ irq_a:
         sta VICX_P1_DATA
         jsr music
         inc fcount
+.ifdef RACER_TURBO
+        ldx tph                         ; (test: this frame's third)
+        inx
+        cpx #3
+        bcc :+
+        ldx #0
+:       stx tph
+        txa
+        clc
+        adc a_line
+.else
         lda a_line
+.endif
         sta $D012
         lda #<irq_first
         sta $FFFE
@@ -924,11 +960,21 @@ irq_first:
         lda #>irq_e
         sta $FFFF
         lda a_line
+.ifdef RACER_TURBO
+        clc
+        adc tph
+.endif
         sta nextl
         lda #0
         sta d11hi
         ldx a_n
         dex
+.ifdef RACER_TURBO
+        txa
+        sec
+        sbc tph
+        tax
+.endif
         jmp ie_put
 irq_e:  sta irq_sa
         stx irq_sx
@@ -949,6 +995,14 @@ ie_eyl = *
         dex                             ; (one-line entries: up to 232, so
         cpx #$FF                        ; not BMI)
         beq ie_last
+.ifdef RACER_TURBO
+        dex
+        cpx #$FF
+        beq ie_last
+        dex
+        cpx #$FF
+        beq ie_last
+.endif
         stx eidx
         lda nextl                       ; the next entry's line
         clc
@@ -3821,6 +3875,10 @@ o_vis:      .res NOBJ           ; shown last step
 o_rr:       .res NOBJ           ; its depth row then
 .ifdef RACER_HITS
 dbg_n:      .res 2
+.endif
+.ifdef RACER_TURBO
+tstep:      .res 2
+tph:        .res 1
 .endif
 .if .defined(RACER_PROF) .or .defined(RACER_STEP)
 prof_n:     .res 2
