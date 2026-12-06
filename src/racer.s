@@ -83,7 +83,7 @@ CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
 LD_IN        = $4400                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
-LD_IN        = $4000                ; the loader's buffer, above this program
+LD_IN        = $4100                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
 .include "demo.inc"
@@ -483,6 +483,7 @@ main:
         jsr new_game
 .endif
         jsr first_step
+        jsr turbo_on
         jsr irq_on
 
 ; --- the main loop: one step --------------------------------------------------
@@ -841,6 +842,33 @@ prof_end:
         sta $D7FF
 @skip:  rts
 .endif
+
+
+; --- turbo ----------------------------------------------------------------------
+; The Ultimate's turbo registers, when the user's Turbo Control setting has them
+; on (U64 / C64 Ultimate; elsewhere, like the VIC-II's other unused registers,
+; they read $FF).  "U64 Turbo Registers": $D031, bits 3-0 the speed (15 the
+; fastest); a speed the menu already set is kept.  "TurboEnable Bit": $D030
+; bit 0 = 1, the menu's speed.  After loading (the disk wants 1 MHz) and with
+; no XRAM window used from here on (those fail in turbo).  The road adapts to
+; the speed it gets by itself.  Uses A.
+
+turbo_on:
+        lda $D031
+        cmp #$FF
+        beq @d030
+        and #$0F
+        bne @done                       ; a speed set already
+        lda $D031
+        ora #$0F
+        sta $D031
+        rts
+@d030:  lda $D030
+        cmp #$FF
+        beq @done
+        lda #1
+        sta $D030
+@done:  rts
 
 
 ; --- interrupts -------------------------------------------------------------------
