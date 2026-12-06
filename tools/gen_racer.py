@@ -26,7 +26,9 @@ a PNG of each picture to look at.
                       colours (entries 16-111) to the next stage's: 384
                       bytes a step
   racer_obj.bin       the roadside objects and rival cars, 4-bit sprite
-                      patterns at eight sizes each (sizes below)
+                      patterns at eight sizes each (sizes below), shaded,
+                      the larger ones with an outline (index 1 of each
+                      bank), each kind at its own scale
   racer_car.bin       the player's car: three 64x64 4-bit patterns (the
                       left half going straight, both halves turning left)
   racer_gen.inc       the sizes and where each object's patterns are, for
@@ -98,34 +100,42 @@ THEMES = {
         ground=((50, 70, 60), (120, 100, 110))),
 }
 
-# sprite banks: 15 colours each (index 1-15)
-CAR_BODY = {7: ((20, 120, 150), (60, 190, 210), (170, 240, 250)),     # the player: teal
-            8: ((150, 24, 24), (210, 50, 40), (250, 140, 120)),       # red
-            9: ((170, 140, 20), (230, 200, 40), (255, 240, 150)),     # yellow
-            10: ((150, 150, 160), (210, 210, 220), (250, 250, 255))}  # white
+# sprite banks: 15 colours each (index 1-15); index 1 is every bank's outline
+CAR_BODY = {7: ((16, 104, 136), (40, 168, 196), (120, 222, 236)),     # the player: teal
+            8: ((140, 22, 28), (208, 44, 40), (246, 120, 96)),        # red
+            9: ((168, 126, 16), (232, 192, 36), (255, 234, 130)),     # yellow
+            10: ((132, 136, 152), (198, 202, 216), (240, 242, 250))}  # white
+
+# a car bank's indices
+O, B0, B1, B2, B3, B4, TYRE, GREY, GLD, GLL, RED, REDL, AMB, CHR, WHT = range(1, 16)
 
 
 def car_bank(body):
     dk, md, lt = body
-    return [dk, md, lt,
-            (20, 20, 26), (60, 64, 76), (120, 150, 180),      # 4 tyre/black, 5 dark grey, 6 glass
-            (200, 20, 20), (255, 90, 60), (255, 200, 120),    # 7-9 tail lights
-            (180, 180, 190), (110, 110, 120),                 # 10 chrome, 11 grey
-            (40, 30, 30), (230, 220, 200), (90, 60, 40), (255, 255, 255)]   # 12-15
+    return [(14, 14, 20),                                      # 1 outline
+            lerp(dk, (8, 8, 20), 0.45), dk, md, lt,            # 2-5 body, dark to light
+            lerp(lt, (255, 255, 255), 0.6),                    # 6 its shine
+            (38, 38, 48), (92, 96, 112),                       # 7 tyre, 8 grey
+            (40, 62, 100), (124, 170, 210),                    # 9-10 glass
+            (200, 24, 30), (255, 110, 70), (255, 196, 70),     # 11-12 tail lights, 13 amber
+            (204, 208, 220), (255, 255, 255)]                  # 14 chrome, 15 white
 
 
-PLANTS = [(30, 70, 30), (50, 110, 40), (80, 150, 50), (130, 190, 70),     # 1-4 leaf greens
-          (90, 60, 34), (130, 90, 50), (170, 130, 80),                     # 5-7 trunk browns
-          (40, 90, 70), (60, 130, 100), (100, 170, 130),                   # 8-10 cactus / pine
-          (220, 200, 90), (240, 120, 160), (26, 40, 30), (180, 220, 120), (60, 40, 20)]
-ROCKS = [(60, 56, 54), (96, 90, 86), (136, 128, 120), (176, 168, 158), (210, 204, 196),
+PLANTS = [(22, 46, 30),                                                     # 1 outline
+          (30, 78, 36), (48, 116, 42), (84, 156, 52), (138, 198, 76),       # 2-5 leaf greens
+          (72, 46, 28), (116, 78, 44), (164, 122, 74),                      # 6-8 trunk browns
+          (24, 74, 60), (42, 112, 84), (86, 160, 118),                      # 9-11 pine / cactus
+          (198, 232, 124), (244, 120, 170),                                 # 12 leaf shine, 13 flower
+          (184, 202, 232), (250, 252, 255)]                                 # 14-15 snow
+ROCKS = [(34, 30, 34),                                                      # 1 outline
+         (72, 64, 64), (106, 96, 92), (142, 132, 124), (180, 170, 158), (216, 208, 198),
          (110, 80, 60), (150, 110, 80), (190, 150, 110), (230, 196, 150),
-         (40, 38, 40), (250, 250, 250), (200, 210, 230), (80, 100, 70), (120, 140, 90), (30, 30, 30)]
-SIGNS = [(20, 20, 20), (240, 240, 240), (220, 30, 30), (250, 200, 30), (60, 60, 70),
-         (140, 140, 150), (200, 200, 210), (30, 60, 160), (90, 130, 220), (140, 20, 20),
+         (250, 250, 250), (200, 210, 230), (80, 100, 70), (120, 140, 90), (30, 30, 30)]
+SIGNS = [(16, 16, 22), (244, 244, 244), (216, 36, 36), (252, 206, 40), (150, 20, 28),
+         (58, 60, 72), (118, 122, 136), (186, 190, 204), (228, 150, 24), (198, 202, 214),
          (255, 250, 200), (120, 90, 40), (60, 160, 60), (0, 0, 0), (255, 255, 255)]
-POSTS = [(40, 40, 46), (90, 90, 100), (150, 150, 160), (210, 210, 220), (255, 250, 200),
-         (255, 220, 120), (250, 180, 40), (200, 100, 20), (60, 120, 200), (120, 180, 240),
+POSTS = [(40, 44, 58), (74, 80, 96), (116, 122, 138), (186, 192, 206), (255, 252, 222),
+         (255, 224, 128), (250, 178, 52), (200, 100, 20), (60, 120, 200), (120, 180, 240),
          (220, 30, 30), (250, 250, 250), (30, 30, 30), (80, 60, 40), (130, 100, 70)]
 TEXT_BG, TEXT_FG = (12, 14, 36), (255, 255, 255)
 
@@ -270,7 +280,8 @@ def sky():
 
 # ---------------------------------------------------------------- sprites
 
-SIZES = [64, 50, 40, 32, 24, 18, 12, 8]       # the largest dimension at each size
+SIZES = [64, 50, 40, 32, 24, 18, 12, 8]       # the box an object is fitted in at each size
+OUTLINE_FROM = 32                             # sizes from this one up get an outline
 
 
 def box(n):
@@ -280,14 +291,19 @@ def box(n):
     raise ValueError(n)
 
 
-def render(shape, w, h, bw, bh):
+def render(shape, w, h, bw, bh, outline=False, need=9):
     """A bw x bh pattern of indices 0-15: `shape(u, v)' (u 0-1 across, v 0-1
-    down, over the object's w x h pixels) sampled 4 x 4 times a pixel, the
-    most common index winning (0, transparent, needs half of them).  The
-    object sits at the bottom of the box, centred across."""
+    down, over the object's pixels) sampled 4 x 4 times a pixel, the most
+    common index winning (a pixel is drawn where `need' of the 16 samples
+    are: fewer at small sizes, where a post would break up).  The object
+    sits at the bottom of the box, centred across, on w x h pixels; with
+    `outline' it is drawn a pixel smaller at the left, right and top, and
+    the clear pixels next to it take index 1."""
     out = [0] * (bw * bh)
     x0 = (bw - w) // 2
     y0 = bh - h
+    if outline:
+        x0, y0, w, h = x0 + 1, y0 + 1, w - 2, h - 1
     for py in range(h):
         for px in range(w):
             votes = {}
@@ -298,9 +314,20 @@ def render(shape, w, h, bw, bh):
                     c = shape(u, v)
                     votes[c] = votes.get(c, 0) + 1
             clear = votes.pop(0, 0)
-            if clear >= 8 or not votes:
+            if clear > 16 - need:
                 continue
             out[(y0 + py) * bw + x0 + px] = max(votes, key=lambda k: (votes[k], k))
+    if outline:
+        src = list(out)
+        for y in range(bh):
+            for x in range(bw):
+                if src[y * bw + x]:
+                    continue
+                for (dx, dy) in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    xx, yy = x + dx, y + dy
+                    if 0 <= xx < bw and 0 <= yy < bh and src[yy * bw + xx]:
+                        out[y * bw + x] = 1
+                        break
     return out
 
 
@@ -308,210 +335,458 @@ def ellipse(u, v, cx, cy, rx, ry):
     return ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1
 
 
-# Each object: (name, bank, aspect w/h, shape).  The shapes return an index
-# 1-15 in the bank, or 0.
+def noise(i, j, seed=0):
+    """0-1, fixed for a lattice point."""
+    n = (i * 73856093) ^ (j * 19349663) ^ (seed * 83492791)
+    n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
+    return ((n ^ (n >> 16)) & 0xFFFF) / 65535.0
+
+
+def pick(cols, t):
+    """One of cols (dark to light) for a light level t, 0-1."""
+    return cols[max(0, min(len(cols) - 1, int(t * len(cols))))]
+
+
+def lumps(u, v, blobs, asp, cols, cell, seed):
+    """Foliage: round blobs (cx, cy, r in widths, lift), the later ones in
+    front, each lit from the upper left like a ball, with a leafy grain of
+    `cell' steps across.  asp is the object's height / width."""
+    hit = None
+    for (cx, cy, r, lift) in blobs:
+        dx, dy = (u - cx) / r, (v - cy) * asp / r
+        if dx * dx + dy * dy <= 1:
+            hit = (dx, dy, lift)
+    if hit is None:
+        return 0
+    dx, dy, lift = hit
+    lit = 0.5 - 0.30 * dx - 0.42 * dy + lift
+    lit += (noise(int(u * cell), int(v * cell * asp), seed) - 0.5) * 0.34
+    return pick(cols, lit)
+
+
+def capsule(u, v, ax, ay, bx, by, asp):
+    """(distance, offset across) from the segment a-b, in widths."""
+    px, py = u - ax, (v - ay) * asp
+    qx, qy = bx - ax, (by - ay) * asp
+    t = max(0.0, min(1.0, (px * qx + py * qy) / (qx * qx + qy * qy)))
+    dx, dy = px - t * qx, py - t * qy
+    return math.hypot(dx, dy), dx
+
+
+# Each object: (name, bank, height / width, scale, shape).  The shapes
+# return an index 1-15 in the bank, or 0.  Cars are lit from above (the
+# player's car is drawn in halves and mirrored), the rest from the upper
+# left.
+
+def light_cluster(c, v, c0, c1, v0, v1, inner):
+    """A tail light between c0 and c1 from the centre line, rows v0-v1, in
+    a dark frame; `inner' is the width of the white reversing light."""
+    if not (c0 <= c <= c1 and v0 <= v <= v1):
+        return 0
+    e = 0.014
+    if c < c0 + e or c > c1 - e or v < v0 + 0.02 or v > v1 - 0.02:
+        return O
+    if c < c0 + e + inner:
+        return WHT
+    if c > c1 - e - 0.045:
+        return AMB
+    return REDL if v < v0 + 0.42 * (v1 - v0) else RED
+
+
+def plate(c, v, cw, v0, v1):
+    if c < cw and v0 <= v <= v1:
+        if c < cw - 0.02 and v0 + 0.03 < v < v1 - 0.03 and int(c * 60) % 2:
+            return GREY
+        return WHT
+    return 0
+
 
 def rival(u, v):
-    """A boxy hatchback from behind (body indices 1-3)."""
-    if v > 0.86:                                   # tyres
-        return 4 if (0.06 < u < 0.24 or 0.76 < u < 0.94) else 0
-    if v < 0.06:
+    """A small hatchback from behind (body indices 2-6)."""
+    c = abs(u - 0.5)
+    if v >= 0.82:                                   # tyres, the shade under it
+        tu = abs(c - 0.345)
+        if tu < 0.105 and not (v > 0.94 and tu > 0.07):
+            return O if ((c - 0.24) * 19) % 1 < 0.28 or v < 0.85 else TYRE
+        if c < 0.36 and v < 0.90:
+            return O
         return 0
-    if v < 0.42:                                   # cabin
-        inset = 0.16 - 0.10 * (v - 0.06) / 0.36
-        if u < inset or u > 1 - inset:
+    if v < 0.02:
+        return 0
+    if v < 0.42:                                    # the cabin
+        hw = 0.30 + 0.115 * ((v - 0.02) / 0.40) ** 0.7
+        if v < 0.09:
+            hw -= 0.06 * (1 - (v - 0.02) / 0.07) ** 2
+        if c > hw:
             return 0
-        if 0.14 < v < 0.38 and inset + 0.05 < u < 1 - inset - 0.05:
-            return 6 if (u + v) % 0.25 > 0.04 else 5   # rear window, a glint
-        return 2 if v < 0.12 else 1
-    if u < 0.02 or u > 0.98:
+        if v < 0.055:
+            return B4
+        if v < 0.10:
+            return B3
+        if 0.135 < v < 0.365 and c < hw - 0.05:     # the rear window
+            if abs((v - 0.345) + (u - 0.47) * 0.5) < 0.012 and 0.47 < u < 0.66:
+                return O                            # a wiper
+            s = u + v * 0.55
+            if 0.47 < s < 0.50:
+                return WHT
+            if 0.52 < s < 0.535 or v < 0.19:
+                return GLL
+            return GLD
+        if 0.115 < v < 0.385 and c < hw - 0.03:
+            return O                                # the window's seal
+        return B1 if c > hw - 0.022 else B2
+    hw = 0.465 + 0.02 * math.sin(math.pi * (v - 0.42) / 0.40)
+    if v > 0.77:
+        hw -= 0.03 * ((v - 0.77) / 0.05) ** 2
+    if c > hw:
         return 0
-    if 0.52 < v < 0.64:                            # tail lights and plate
-        if u < 0.2 or u > 0.8:
-            return 7 if v > 0.56 else 8
-        if 0.4 < u < 0.6:
-            return 13
-        return 3
-    if v > 0.78:                                   # bumper
-        return 5
-    return 2 if v < 0.5 else 1
+    if 0.775 < v and 0.655 < u < 0.74:              # the exhaust
+        return CHR if v < 0.80 else O
+    if v >= 0.70:                                   # the bumper, dark plastic
+        if v < 0.725:
+            return GREY
+        return O if (v > 0.775 or c > hw - 0.02) else TYRE
+    k = light_cluster(c, v, 0.25, 0.445, 0.475, 0.635, 0.03)
+    if k:
+        return k
+    k = plate(c, v, 0.115, 0.535, 0.635)
+    if k:
+        return k
+    if 0.485 < v < 0.505 and c < 0.14:              # the hatch's handle
+        return B0
+    if v < 0.44:
+        return B4
+    if v < 0.465:
+        return B3
+    if c > hw - 0.022:
+        return B0
+    if v > 0.665:
+        return B3                                   # the bumper's ledge
+    return B2 if v < 0.60 else B1
 
 
 def player(u, v, turn=0.0):
-    """The player's car: a low coupe from behind, wider than tall; `turn'
-    (0-1) slews the roof and shows the right side."""
-    sh = turn * 0.07 * (1 - v)                     # the roof leans into the turn
-    uu = u + sh
-    if v > 0.82:                                   # tyres, wide
-        if 0.04 < u < 0.22 or 0.78 < u < 0.96:
-            return 4 if (int(v * 40) % 3) else 5
-        return 0
-    if v < 0.10:
-        return 0
-    if v < 0.40:                                   # cabin and rear window
-        inset = 0.24 - 0.12 * (v - 0.10) / 0.30
-        if uu < inset or uu > 1 - inset:
+    """The player's car: a low, wide coupe from behind.  `turn' (0-1) is
+    the car turning left: the cabin leans, the right flank shows."""
+    lean = 0.0
+    if turn:
+        if u > 0.925 and v > 0.40:                  # the flank, the tyre under it
+            f = (u - 0.925) / 0.075
+            if v < 0.80:
+                if f > 0.90 - 0.25 * abs(v - 0.60) / 0.2:
+                    return 0
+                return B2 if v < 0.45 else (B0 if v > 0.70 else B1)
+            if v < 0.97 and 0.10 < f < 0.80 and not (v > 0.93 and f > 0.6):
+                return O if v < 0.83 else TYRE
             return 0
-        if v < 0.15:
-            return 3                               # roof highlight
-        if inset + 0.05 < uu < 1 - inset - 0.05 and v < 0.36:
-            return 6 if (uu - v * 0.5) % 0.3 > 0.05 else 15
-        return 1
-    if v < 0.44:                                   # spoiler
-        return 4 if 0.06 < u < 0.94 else 0
-    if u < 0.01 or u > 0.99:
+        u = u / 0.93
+        lean = 0.035 * turn
+    c = abs(u - 0.5)
+    if v >= 0.80:                                   # tyres, valance, shade
+        tu = abs(c - 0.40)
+        if tu < 0.088 and v < 0.99 and not (v > 0.93 and tu > 0.06):
+            return O if ((c - 0.312) * 27) % 1 < 0.26 or v < 0.83 else TYRE
+        if c < 0.33 and v < 0.87:
+            return O if ((c * 22) % 1 < 0.22 and c > 0.05) else GREY
+        if c < 0.42 and v < 0.93:
+            return O
         return 0
-    if 0.50 < v < 0.60:                            # one wide light bar
-        if 0.06 < u < 0.94:
-            return 7 if (0.3 < u < 0.7) else 8
-        return 2
-    if 0.66 < v < 0.76 and (0.36 < u < 0.42 or 0.58 < u < 0.64):
-        return 10                                  # exhausts
-    if v > 0.74:
-        return 5
-    if turn and u > 0.86 and v < 0.74:
-        return 1                                   # the side, in shade
-    return 3 if v < 0.48 else 2
+    if v < 0.02:
+        return 0
+    if v < 0.36:                                    # the cabin
+        cu = u + lean * (0.36 - v) / 0.34
+        cc = abs(cu - 0.5)
+        hw = 0.19 + 0.14 * ((v - 0.02) / 0.34) ** 0.8
+        if v < 0.08:
+            hw -= 0.045 * (1 - (v - 0.02) / 0.06) ** 2
+        if cc > hw:
+            return 0
+        if v < 0.05:
+            return B4
+        if v < 0.085:
+            return B3
+        if 0.115 < v < 0.315 and cc < hw - 0.04:    # the rear window
+            if ellipse(cc, v, 0.115, 0.315, 0.036, 0.075):
+                return O                            # the seats' headrests
+            s = cc - v * 0.45
+            if 0.085 < s < 0.10:
+                return WHT
+            if 0.10 <= s < 0.118 or v < 0.165:
+                return GLL
+            return GLD
+        if 0.095 < v < 0.335 and cc < hw - 0.026:
+            return O                                # the window's seal
+        return B1 if cc > hw - 0.016 else B2
+    if v < 0.44:                                    # the deck and its spoiler
+        hw = 0.455 + 0.028 * (v - 0.36) / 0.08
+        if c > hw:
+            return 0
+        if c > hw - 0.016:
+            return B1
+        if v < 0.385:
+            return B4
+        return B3 if v < 0.415 else B0
+    hw = 0.485 + 0.013 * math.sin(math.pi * (v - 0.44) / 0.36)
+    if v > 0.755:
+        hw -= 0.025 * ((v - 0.755) / 0.045) ** 2
+    if c > hw:
+        return 0
+    k = light_cluster(c, v, 0.165, 0.45, 0.485, 0.625, 0.035)
+    if k:
+        return k
+    if c < 0.15 and 0.485 <= v <= 0.625:            # the panel between the lights
+        return plate(c, v, 0.075, 0.51, 0.60) or B0
+    dx, dy = (c - 0.21) * 112, (v - 0.735) * 46     # an exhaust each side
+    r = math.hypot(dx, dy)
+    if r < 3.4:
+        return O if r < 1.9 else CHR
+    if c > hw - 0.016:
+        return B0
+    if v < 0.465:
+        return B3
+    if v < 0.64:
+        return B2
+    if v < 0.665:
+        return B3                                   # the bumper's ledge
+    return B1 if v < 0.75 else B0
+
+
+LEAF = [2, 2, 3, 3, 4, 4, 5]
+TRUNK = [6, 7, 8]
+NEEDLE = [9, 10, 11]
+
+
+def trunk(u, cx, hw):
+    """A round trunk about cx: light at the left."""
+    d = (u - cx) / hw
+    if abs(d) > 1:
+        return 0
+    return 8 if d < -0.35 else (7 if d < 0.4 else 6)
 
 
 def tree(u, v):
-    if v > 0.62:
-        return 6 if 0.44 < u < 0.56 else (5 if 0.42 < u < 0.58 and v > 0.9 else 0)
-    best = 0
-    for (cx, cy, r, c) in ((0.5, 0.40, 0.36, 1), (0.36, 0.46, 0.2, 1), (0.64, 0.45, 0.2, 2),
-                           (0.5, 0.26, 0.26, 2), (0.44, 0.2, 0.12, 3), (0.6, 0.32, 0.1, 3)):
-        if ellipse(u, v, cx, cy, r, r * 0.9):
-            best = c
-    if best and ((u * 37 + v * 53) % 0.11 < 0.012):
-        return 4
-    return best
+    """A broad tree: a crown of leafy balls on a short trunk."""
+    asp = 1.15
+    k = lumps(u, v, ((0.50, 0.37, 0.37, -0.02), (0.25, 0.45, 0.23, -0.08), (0.75, 0.46, 0.23, -0.16),
+                     (0.38, 0.22, 0.24, 0.10), (0.63, 0.25, 0.21, 0.0), (0.33, 0.52, 0.17, -0.02),
+                     (0.56, 0.50, 0.22, -0.08)), asp, LEAF, 22, 3)
+    if k:
+        return k
+    if v > 0.55:
+        hw = 0.055 + 0.05 * max(0.0, v - 0.86) / 0.14
+        k = trunk(u, 0.5, hw)
+        if k and v < 0.74:
+            return 6                                # in the crown's shade
+        return k
+    return 0
 
 
 def palm(u, v):
-    # a curved trunk with rings, and fronds from the top
-    tx = 0.5 + 0.10 * (1 - v) ** 2
-    if v > 0.28:
-        if abs(u - tx) < 0.045:
-            return 7 if int(v * 30) % 2 else 6
-        return 0
-    for k in range(7):
-        a = -math.pi * (0.05 + 0.9 * k / 6)
-        for s in range(14):
-            t = s / 13
-            fx = 0.6 + math.cos(a) * 0.46 * t
-            fy = 0.26 + math.sin(a) * 0.22 * t + 0.22 * t * t
-            if abs(u - fx) < 0.035 * (1 - 0.6 * t) + 0.01 and abs(v - fy) < 0.03:
-                return 2 if k % 2 else 3
-    if ellipse(u, v, 0.6, 0.26, 0.06, 0.05):
-        return 5
+    """A palm: a leaning, ringed trunk and a crown of drooping fronds."""
+    asp = 1.6
+    y = v * asp
+    cx, cy = 0.52, 0.30                             # the crown's centre (y in widths)
+    best = 0
+    # (the tip from the centre, its arch, front): back fronds first
+    for (ex, ey, arch, front) in ((-0.14, -0.24, 0.03, 0), (0.14, -0.25, 0.03, 0),
+                                  (-0.40, -0.08, 0.10, 0), (0.38, -0.08, 0.10, 0),
+                                  (-0.50, 0.14, 0.12, 1), (0.46, 0.14, 0.12, 1),
+                                  (-0.30, 0.34, 0.06, 1), (0.28, 0.34, 0.06, 1)):
+        near, nt, below = 9.0, 0.0, False
+        for s in range(25):
+            t = s / 24
+            fx = cx + ex * t
+            fy = cy + ey * t * t - arch * math.sin(math.pi * t) * (1 - 0.3 * t)
+            d = math.hypot(u - fx, y - fy)
+            if d < near:
+                near, nt, below = d, t, y > fy
+        spine = 0.014 + 0.014 * (1 - nt)
+        blade = 0.075 * math.sin(math.pi * min(1.0, nt * 1.05 + 0.08)) ** 0.6
+        if near < spine:
+            best = 5 if front else 4
+        elif near < blade and (nt * 13 + (0.5 if below else 0)) % 1 < 0.72:
+            if front:
+                best = 3 if below else 4
+            else:
+                best = 2 if below else 3
+    if best:
+        return best
+    if math.hypot(u - cx + 0.045, y - cy - 0.045) < 0.045 or math.hypot(u - cx - 0.05, y - cy - 0.05) < 0.042:
+        return 6                                    # coconuts
+    if y > cy:
+        tx = 0.44 + (cx - 0.44) * ((1 - v) / (1 - cy / asp)) ** 1.6
+        hw = 0.042 + 0.022 * v + (0.04 * (v - 0.93) / 0.07 if v > 0.93 else 0)
+        k = trunk(u, tx, hw)
+        if k and int(v * 26) % 2 == 0:
+            k = max(6, k - 1)                       # rings
+        return k
     return 0
 
 
 def pine(u, v):
-    if v > 0.86:
-        return 6 if 0.45 < u < 0.55 else 0
-    for k in range(4):                              # four tiers
-        top = 0.02 + k * 0.2
-        bot = top + 0.34
+    """A fir in snow: five tiers, the upper ones over the lower."""
+    for k in range(5):
+        top = 0.015 + k * 0.158
+        bot = top + 0.285
+        half = 0.15 + 0.082 * k
         if top <= v <= bot:
-            half = 0.12 + 0.1 * k + 0.24 * (v - top) / (bot - top)
-            if abs(u - 0.5) < half:
-                if v > bot - 0.05:
-                    return 8
-                return 9 if u < 0.5 else 8
+            tv = (v - top) / (bot - top)
+            w = half * (0.10 + 0.90 * tv)
+            c = abs(u - 0.5)
+            w -= 0.03 * abs(math.sin(u * 46)) * tv          # a ragged edge
+            sag = bot - 0.035 * (1 - abs(math.sin(u * 23))) - 0.04 * (1 - c / half)
+            if c < w and v < sag:
+                e = w - c
+                if tv < 0.72 and e < 0.035 + 0.05 * tv or (k == 0 and tv < 0.30):
+                    return 15 if u < 0.5 + 0.03 else 14     # snow on the boughs
+                if v > sag - 0.035:
+                    return 9                                # the tier's underside
+                if (noise(int(u * 30), int(v * 54), 5) > 0.82):
+                    return 9 if u < 0.5 else 1
+                return 11 if u < 0.5 - 0.35 * w else (10 if u < 0.5 + 0.25 * w else 9)
+    if v > 0.86:
+        return trunk(u, 0.5, 0.065)
     return 0
 
 
 def cactus(u, v):
-    body = abs(u - 0.5) < 0.1 and v > 0.06
-    left = (abs(u - 0.26) < 0.07 and 0.26 < v < 0.6) or (0.26 < u < 0.5 and abs(v - 0.58) < 0.05)
-    right = (abs(u - 0.74) < 0.07 and 0.16 < v < 0.52) or (0.5 < u < 0.74 and abs(v - 0.48) < 0.05)
-    if body or left or right:
-        if ellipse(u, v, 0.5, 0.07, 0.1, 0.05):
-            return 12                               # a flower
-        return 10 if ((u * 40) % 1) < 0.3 else 9
-    return 0
+    """A tall cactus with two arms, ribbed, a flower on top."""
+    asp = 1.4
+    best = None
+    for (ax, ay, bx, by, r) in ((0.5, 0.14, 0.5, 1.1, 0.125),
+                                (0.17, 0.36, 0.17, 0.60, 0.085), (0.17, 0.60, 0.5, 0.60, 0.085),
+                                (0.83, 0.22, 0.83, 0.47, 0.085), (0.83, 0.47, 0.5, 0.47, 0.085)):
+        d, dx = capsule(u, v, ax, ay, bx, by, asp)
+        if d <= r and (best is None or d / r < best[0]):
+            best = (d / r, dx / r, ay == by)
+    if best is None:
+        if ellipse(u, v, 0.5, 0.045, 0.085, 0.04) or ellipse(u, v, 0.83, 0.135, 0.06, 0.03):
+            return 13                               # flowers
+        return 0
+    _, t, level = best
+    if level:                                       # an arm's elbow: lit on top
+        d, _ = capsule(u, v - 0.02, 0.17, 0.60, 0.5, 0.60, asp)
+        d2, _ = capsule(u, v - 0.02, 0.83, 0.47, 0.5, 0.47, asp)
+        return 10 if min(d, d2) < 0.05 else 9
+    if abs((t * 2.2 + 0.5) % 1 - 0.5) < 0.12 and abs(t) > 0.15:
+        return 9                                    # ribs
+    return 11 if t < -0.3 else (10 if t < 0.45 else 9)
 
 
 def bush(u, v):
-    best = 0
-    for (cx, cy, r, c) in ((0.5, 0.66, 0.42, 1), (0.28, 0.72, 0.26, 2), (0.72, 0.70, 0.28, 2),
-                           (0.46, 0.5, 0.22, 3), (0.62, 0.56, 0.14, 4)):
-        if ellipse(u, v, cx, cy, r, r * 0.8) and v < 1:
-            best = c
-    if best and ((u * 31 + v * 17) % 0.13 < 0.015):
-        return 12
-    return best
+    asp = 0.62
+    k = lumps(u, v, ((0.50, 0.64, 0.40, -0.04), (0.22, 0.74, 0.22, -0.06), (0.78, 0.72, 0.23, -0.14),
+                     (0.38, 0.46, 0.24, 0.10), (0.64, 0.50, 0.21, 0.0)), asp, LEAF, 13, 9)
+    if k and v > 0.9:
+        return 2
+    if k and noise(int(u * 11), int(v * 7), 2) > 0.94:
+        return 13                                   # blossom
+    return k
+
+
+def superellipse(u, v, cx, cy, rx, ry, n=2.6):
+    return abs((u - cx) / rx) ** n + abs((v - cy) / ry) ** n
 
 
 def rock(u, v):
-    # a boulder: a lumpy dome, lit from the upper left
-    edge = 0.5 + 0.08 * math.sin(u * 13) + 0.05 * math.sin(u * 29 + 1)
-    top = 1 - 0.95 * math.sqrt(max(0.0, 1 - ((u - 0.5) / 0.5) ** 2)) * edge * 2
-    if v < top:
+    """Two boulders, cut in flat faces: light on top, dark at the right."""
+    hit = None
+    for (cx, cy, rx, ry, lift) in ((0.74, 0.74, 0.25, 0.30, -0.10), (0.40, 0.56, 0.39, 0.50, 0.0)):
+        if superellipse(u, v, cx, cy, rx, ry) <= 1 and v < 1:
+            hit = ((u - cx) / rx, (v - cy) / ry, lift)
+    if hit is None:
         return 0
-    lit = (0.5 - u) * 0.8 + (top + 0.2 - v) * 0.8
-    shade = 3 + int(lit * 3)
-    if (u * 23 + v * 11) % 0.2 < 0.02:
-        shade -= 1                                  # cracks
-    return max(1, min(5, shade))
+    dx, dy, lift = hit
+    # faces: the top, the front, the right side
+    if dy < -0.30 - 0.35 * dx:
+        lit = 0.86 - 0.10 * dx
+    elif dx > 0.30 + 0.25 * dy:
+        lit = 0.22 - 0.2 * dy
+    else:
+        lit = 0.52 - 0.22 * dy - 0.12 * dx
+    lit += lift + (noise(int(u * 9), int(v * 7), 4) - 0.5) * 0.14
+    return pick([2, 3, 4, 5, 6], lit)
 
 
 def sign(u, v):
     """A chevron board on two posts: arrows pointing left (the demo flips it
     for curves to the right)."""
-    if v > 0.55:
-        return 5 if (0.18 < u < 0.26 or 0.74 < u < 0.82) else 0
-    if v < 0.05 or u < 0.02 or u > 0.98:
+    if v > 0.60:
+        for cx in (0.2, 0.8):
+            d = (u - cx) / 0.05
+            if abs(d) <= 1:
+                return 8 if d < -0.3 else (7 if d < 0.4 else 6)
         return 0
-    if v < 0.09 or v > 0.51 or u < 0.06 or u > 0.94:
-        return 1                                    # white frame
-    # three chevrons on red
-    for k in range(3):
-        cx = 0.22 + 0.28 * k
-        d = abs(v - 0.3)
-        if 0 <= (u - cx) - d * 0.7 < 0.1:
-            return 4
-    return 3
+    if v < 0.02:
+        return 0
+    # rounded corners
+    ex, ey = min(u, 1 - u), min(v - 0.02, 0.60 - v)
+    if ex < 0.05 and ey < 0.05 and math.hypot(0.05 - ex, 0.05 - ey) > 0.05:
+        return 0
+    if ex < 0.022 or ey < 0.022:
+        return 1                                    # the board's edge
+    if ex < 0.07 or ey < 0.07:
+        return 2 if v < 0.5 else 10                 # white frame
+    for k in range(3):                              # three chevrons on red
+        cx = 0.17 + 0.265 * k
+        d = abs(v - 0.31)
+        s = (u - cx) - d * 0.62
+        if 0 <= s < 0.125:
+            return 4 if v < 0.31 else 9
+    return 3 if v < 0.40 else 5
 
 
 def lamp(u, v):
-    """A street lamp: a post with an arm over the road side."""
-    if abs(u - 0.3) < 0.035 and v > 0.08:
-        return 2 if u < 0.3 else 1
-    if 0.3 <= u <= 0.8 and abs(v - 0.09) < 0.025:
-        return 2
-    if ellipse(u, v, 0.78, 0.13, 0.1, 0.04):
-        return 5
-    if v > 0.96 and abs(u - 0.3) < 0.08:
-        return 1
+    """A street lamp: a tapered post, an arm reaching to the left (over
+    the road: the demo mirrors it on the left side)."""
+    asp = 2.2
+    px = 0.74
+    if v > 0.05:
+        hw = 0.07 + 0.035 * v + (0.08 if v > 0.95 else 0.04 if v > 0.90 else 0)
+        d = (u - px) / hw
+        if abs(d) <= 1:
+            return 4 if d < -0.3 else (3 if d < 0.4 else 2)
+    # the arm: a quarter turn out of the post, then level
+    d, _ = capsule(u, v, 0.30, 0.03, 0.62, 0.03, asp)
+    d2, _ = capsule(u, v, 0.62, 0.03, px, 0.075, asp)
+    if min(d, d2) < 0.045:
+        return 4 if v < 0.03 else 3
+    if ellipse(u, v, 0.22, 0.036, 0.22, 0.022):
+        return 2 if v > 0.03 else 3                 # the lamp's hood
+    if ellipse(u, v, 0.22, 0.058, 0.17, 0.02) and v > 0.05:
+        return 5 if abs(u - 0.22) < 0.09 else 6     # the light
     return 0
 
 
-# name, bank (the default; cars use 8-10), height/width of the object, shape
+# name, bank (the default; cars use 8-10), height / width, scale, shape.
+# The demo fits a car in 0.42 r pixels and a roadside object in 0.62 r at
+# depth row r (build.py's csz and ssz); `scale' is the object's share of
+# that, so they keep their sizes against each other: a palm, a fir or a
+# lamp 2.4 cars tall, a bush or a rock lower than a car.
 OBJECTS = [
-    ("car", 8, 0.62, rival),
-    ("tree", 11, 1.15, tree),
-    ("palm", 11, 1.6, palm),
-    ("pine", 11, 1.8, pine),
-    ("cactus", 11, 1.3, cactus),
-    ("bush", 11, 0.62, bush),
-    ("rock", 12, 0.7, rock),
-    ("sign", 13, 0.9, sign),
-    ("lamp", 14, 2.2, lamp),
+    ("car", 8, 0.62, 1.0, rival),
+    ("tree", 11, 1.15, 0.94, tree),
+    ("palm", 11, 1.6, 1.0, palm),
+    ("pine", 11, 1.8, 1.0, pine),
+    ("cactus", 11, 1.4, 0.70, cactus),
+    ("bush", 11, 0.62, 0.56, bush),
+    ("rock", 12, 0.7, 0.60, rock),
+    ("sign", 13, 0.95, 0.74, sign),
+    ("lamp", 14, 2.2, 1.0, lamp),
 ]
 
 
-def object_frames(shape, aspect):
+def object_frames(shape, aspect, scale):
     """The eight sizes: (w, h, bw, bh, pattern bytes)."""
     out = []
     for s in SIZES:
+        big = s * scale
         if aspect >= 1:
-            h, w = s, max(2, round(s / aspect))
+            h, w = max(2, round(big)), max(2, round(big / aspect))
         else:
-            w, h = s, max(2, round(s * aspect))
+            w, h = max(2, round(big)), max(2, round(big * aspect))
         bw, bh = box(w), box(h)
-        px = render(shape, w, h, bw, bh)
+        px = render(shape, w, h, bw, bh, s >= OUTLINE_FROM and min(w, h) >= 8, 9 if s >= OUTLINE_FROM else 5)
         out.append((w, h, bw, bh, pack4(px, 0)))
     return out
 
@@ -519,7 +794,7 @@ def object_frames(shape, aspect):
 def car_halves(turn):
     """The player's car at 112x46, in two 64x64 halves (bottom rows)."""
     w, h = 112, 46
-    full = render(lambda u, v: player(u, v, turn), w, h, 128, 64)
+    full = render(lambda u, v: player(u, v, turn), w, h, 128, 64, True)
     left = [full[y * 128 + x] for y in range(64) for x in range(64)]
     right = [full[y * 128 + 64 + x] for y in range(64) for x in range(64)]
     return left, right
@@ -585,22 +860,19 @@ def main():
            f"NOBJTYPES = {len(OBJECTS)}", f"NSIZES = {len(SIZES)}"]
     offs, codes, ws, hs = [], [], [], []
     sheet = []
-    for name, bank, aspect, shape in OBJECTS:
+    for name, bank, aspect, scale, shape in OBJECTS:
         inc.append(f"OT_{name.upper():<7}= {len(offs) // len(SIZES)}")
-        frames = object_frames(shape, aspect)
+        frames = object_frames(shape, aspect, scale)
         for (w, h, bw, bh, data) in frames:
             offs.append(len(obj))
             codes.append({8: 0, 16: 1, 32: 2, 64: 3}[bw] << 2 | {8: 0, 16: 1, 32: 2, 64: 3}[bh] << 4)
             ws.append(bw)
             hs.append(bh)
             obj += data
-        big = frames[0]
-        pix = []
-        for y in range(big[3]):
-            pix.append([(v >> 4, v & 15) for v in big[4][y * big[2] // 2:(y + 1) * big[2] // 2]])
-        sheet.append((bank, big[2], big[3], [c for row in pix for pair in row for c in pair]))
+        for (w, h, bw, bh, data) in frames:
+            sheet.append((bank, bw, bh, [c for v in data for c in (v >> 4, v & 15)]))
     open(os.path.join(out, "racer_obj.bin"), "wb").write(obj)
-    inc.append("ot_bank: .byte " + ", ".join(str(b) for (_, b, _, _) in OBJECTS))
+    inc.append("ot_bank: .byte " + ", ".join(str(o[1]) for o in OBJECTS))
     inc.append("; per type and size (type * NSIZES + size): offset in OBJ, box code, box w, h, bytes")
     inc.append("os_xl:   .byte " + ", ".join(f"${o & 255:02X}" for o in offs))
     inc.append("os_xm:   .byte " + ", ".join(f"${(o >> 8) & 255:02X}" for o in offs))
@@ -614,15 +886,18 @@ def main():
     open(os.path.join(out, "racer_gen.inc"), "w", newline="\n").write("\n".join(inc) + "\n")
     print(f"objects: {len(OBJECTS)} kinds, {len(obj)} bytes")
 
-    # a sheet of the largest sizes, to look at
-    sw = sum(b[1] for b in sheet) + 4 * len(sheet)
-    img = [[0] * sw for _ in range(64)]
-    x = 0
-    for (bank, bw, bh, px) in sheet:
+    # a sheet of every size, a row an object, to look at
+    n = len(SIZES)
+    sw = max(sum(b[1] + 4 for b in sheet[i:i + n]) for i in range(0, len(sheet), n))
+    img = [[0] * sw for _ in range(68 * len(OBJECTS))]
+    for i, (bank, bw, bh, px) in enumerate(sheet):
+        if i % n == 0:
+            x = 0
+        y0 = 68 * (i // n) + 64 - bh
         for y in range(bh):
             for xx in range(bw):
                 v = px[y * bw + xx]
-                img[64 - bh + y][x + xx] = bank * 16 + v if v else 0
+                img[y0 + y][x + xx] = bank * 16 + v if v else 0
         x += bw + 4
     save_png(os.path.join(out, "racer_obj.png"), img, rgb)
 
