@@ -18,8 +18,8 @@
 ;   hills).  VIC-X latches the layer setup at the start of each line, so a
 ;   write made during a line shows from the next one.
 ;   Layer 0 (sky, mountains, hills) is an 8-bit tile map, 512x256, behind
-;   the road, scrolled sideways in the curves; its horizon follows the
-;   road's top.
+;   the road, scrolled sideways in the curves; its horizon is where a
+;   level road would end, so it sinks on a climb and rises on a descent.
 ;
 ; The interrupts: IRQ A once a frame (PAL: line 300, below the window;
 ; NTSC: above it) sends a finished step's sprite table, takes its entries,
@@ -31,11 +31,13 @@
 ; than a line's 63 cycles).  The frame budget is in demos/README.md.
 ;
 ; The main program computes the next set of entries (into the other buffer)
-; from the track: segments with a curve, a slope and roadside objects
-; (tables.inc, from build.py).  Up to six regions are visible: the segment
-; the car is on and the ones after it; each has its curve (one of nine
-; levels; the road's centre follows it in perspective, see compute) and
-; its slope (how many depth rows an entry moves on).  Roadside objects and the rival cars are
+; from the track: segments with a curve, a slope and roadside objects, and
+; a grade for each 1024-unit block, the slopes rounded off (tables.inc,
+; from build.py).  The road in view is cut into regions, stretches of one
+; curve and one grade: each has its curve (one of nine levels; the road's
+; centre follows it in perspective, see compute) and its depth step, how
+; many depth rows an entry moves on (the hills: a plane seen from the
+; camera, see regions).  Roadside objects and the rival cars are
 ; sprites of the sprite engine at eight pre-drawn sizes (4-bit, in XRAM);
 ; when an object's size changes, its new size is copied by DMA into the
 ; spare one of its two VRAM slots and the entry points there.  The player
@@ -77,8 +79,13 @@ NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FE
 HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
-LD_IN        = $4400                ; the loader's buffer, above this program
-LD_OUT       = $6500                ; (to $84FF: nothing else uses $6000-$9FFF)
+.if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS)
+LD_IN        = $4400                ; (a test build is longer; it gets its
+LD_OUT       = $6500                ; data from the REU image, not the disk)
+.else
+LD_IN        = $4000                ; the loader's buffer, above this program
+LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
+.endif
 .include "demo.inc"
 .include "assets.inc"
 .include "tables.inc"
@@ -1330,8 +1337,7 @@ regions:
         lda t1
         adc plath
         sta plat15 + 1
-        lda #>blk_g                     ; the tables for the entry's height
-        ldx #>blk_run
+        ldx #>blk_run                   ; the tables for the entry's height
         ldy #$55                        ; (21760 units: depth row 3)
         lda eh
         cmp #2
@@ -2156,16 +2162,10 @@ compute:
 :       sta rbn
         jmp @ent
 
-; The most an entry's centre moves from the last one above SCUT: r pixels
-; (at least 2); snlim the same for a move to the left (256 - it).
-slim:
-.repeat SCUT, i
-        .byte (i < 2) * 2 + (i >= 2) * i
-.endrepeat
-snlim:
-.repeat SCUT, i
-        .byte 256 - ((i < 2) * 2 + (i >= 2) * i)
-.endrepeat
+; (slim, from build.py: the most an entry's centre moves from the last one
+; above SCUT, r pixels, at least 2; snlim the same for a move to the left,
+; 256 - it.)
+.assert SCUT = SLIM_N, error, "slim is not SCUT long"
 
 ; --- maths: the maths unit where the build has it -----------------------------------
 
