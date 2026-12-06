@@ -467,20 +467,21 @@ def rival(u, v):
 
 def player(u, v, turn=0.0):
     """The player's car: a low, wide coupe from behind.  `turn' (0-1) is
-    the car turning left: the cabin leans, the right flank shows."""
-    lean = 0.0
+    the car turning left, a little: the cabin a pixel to the left, a
+    sliver of the right flank."""
+    shift = 0.0
     if turn:
-        if u > 0.925 and v > 0.40:                  # the flank, the tyre under it
-            f = (u - 0.925) / 0.075
+        if u > 0.966 and v > 0.41:                  # a sliver of the flank, its tyre
+            f = (u - 0.966) / 0.034
             if v < 0.80:
-                if f > 0.90 - 0.25 * abs(v - 0.60) / 0.2:
+                if f > 0.85 - 0.3 * abs(v - 0.60) / 0.2:
                     return 0
                 return B2 if v < 0.45 else (B0 if v > 0.70 else B1)
-            if v < 0.97 and 0.10 < f < 0.80 and not (v > 0.93 and f > 0.6):
+            if v < 0.97 and f < 0.7 and not (v > 0.93 and f > 0.4):
                 return O if v < 0.83 else TYRE
             return 0
-        u = u / 0.93
-        lean = 0.035 * turn
+        u = u / 0.968
+        shift = 0.012 * turn                        # the cabin a pixel into the turn
     c = abs(u - 0.5)
     if v >= 0.80:                                   # tyres, valance, shade
         tu = abs(c - 0.40)
@@ -494,7 +495,7 @@ def player(u, v, turn=0.0):
     if v < 0.02:
         return 0
     if v < 0.36:                                    # the cabin
-        cu = u + lean * (0.36 - v) / 0.34
+        cu = u + shift
         cc = abs(cu - 0.5)
         hw = 0.19 + 0.14 * ((v - 0.02) / 0.34) ** 0.8
         if v < 0.08:
