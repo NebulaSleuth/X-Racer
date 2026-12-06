@@ -90,7 +90,7 @@ LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .include "assets.inc"
 .include "tables.inc"
 .include "racer_gen.inc"
-.assert <blk_g = 0 && <blk_run = 0 && <blk_g2 = 0 && <blk_run2 = 0, error, "the block tables are not on pages"
+.assert <blk_g = 0 && <blk_run = 0 && <blk_g2 = 0 && <blk_run2 = 0 && <blk_g4 = 0 && <blk_run4 = 0, error, "the block tables are not on pages"
 .import __BSS_RUN__, __BSS_SIZE__
 
 ; --- VRAM -------------------------------------------------------------------
@@ -1308,20 +1308,20 @@ track:
 ; 4).
 ;
 ; The hills: the lap is 256 blocks of 1024 units, each a plane with its own
-; grade (blk_g, build.py's racer_grades: the changes are small, so a hill
-; is a row of slight bends).  Seen from the camera, a plane's depth rows go
+; grade (blk_g, build.py's racer_grades: rounded off, so a hill is a row
+; of bends).  Seen from the camera, a plane's depth rows go
 ; by evenly down the screen, 256 / H rows a line, H the camera's height
 ; over that plane where the camera is (256: its height over the road it
 ; stands on), and at a bend d in the grade z units ahead H changes by
 ; d * z / 256.  So a rise ahead takes more lines and stands up over the
 ; horizon, a drop takes fewer, and where H comes to nothing the road beyond
-; is behind the crest (its rows go by 16 a line).  The sky's horizon is
+; is behind the crest (hidden: occl).  The sky's horizon is
 ; where a level road would end: the first plane's vanishing line, lower by
 ; its grade.
 ;
 ; With one-line entries (turbo) every block is a plane, out to depth row 3;
-; with two and three lines the planes are two blocks long (blk_g2) and end
-; at depth row 4: about 300 cycles a plane here, and as many in compute.
+; with two and three lines the planes are two blocks long (blk_g2; four
+; from 8192 units on, blk_g4) and end at depth row 4: about 300 cycles a plane here, and as many in compute.
 regions:
         ; plat15 = plat * 1.5
         lda plath
@@ -1382,6 +1382,9 @@ regions:
         sta hn + 1
         lda eh
         sta kch
+        lda #0                          ; nothing hidden yet
+        sta debt
+        sta debt + 1
         ldx #0                          ; X: the region
 @walk:  ldy wb
 @r0:    lda blk_run,y                   ; blocks to the next change
@@ -1445,12 +1448,24 @@ regions:
         asl
         asl
         sta RBL,x
-@reg:   lda kcl                         ; the region that ends here
+@reg:   lda debt + 1                    ; the region that ends here: in
+        ora debt                        ; sight unless a crest is in the way
+        bne @occ
+        lda hn + 1
+        bmi @occ
+        bne :+
+        lda hn
+        cmp #16
+        bcc @occ
+:       lda kcl
         sta RKL,x
         lda kch
         sta RKH,x
         lda wlv
         sta RL,x
+        bcs @regd                       ; (always)
+@occ:   jsr occl
+@regd:
         txa
         bne :+
         jsr skyof
@@ -1487,47 +1502,24 @@ regions:
         sta hn
         lda hn + 1
         adc VICX_MATH_R2
-        sta hn + 1
-        jmp @k
-@soft:  cmp #0                          ; |bend| times zb, added up
-        php
-        bpl :+
-        eor #$FF
-        clc
-        adc #1
-:       tay
-        lda #0
-        sta mR
-        sta mR + 1
-        sta mR + 2
-:       clc
-        lda mR
-        adc zb
-        sta mR
-        lda mR + 1
-        adc zb + 1
-        sta mR + 1
+        jmp @hst
+@soft:  sta mA
+        cmp #$80
         bcc :+
-        inc mR + 2
-:       dey
-        bne :--
-        plp
-        bmi :+
+        dey                             ; (Y was 0)
+:       sty mA + 1
+        lda zb
+        sta mB
+        lda zb + 1
+        sta mB + 1
+        jsr mul16
         clc
         lda hn
         adc mR + 1
         sta hn
         lda hn + 1
         adc mR + 2
-        sta hn + 1
-        jmp @k
-:       sec
-        lda hn
-        sbc mR + 1
-        sta hn
-        lda hn + 1
-        sbc mR + 2
-        sta hn + 1
+@hst:   sta hn + 1
 @k:     jsr kofh
 @next:  cpx #NREG - 1
         bcs @last
@@ -1535,20 +1527,131 @@ regions:
         clc
         adc #4
         sta zb + 1
-        jmp @walk
+        cmp #$20                        ; from 8192 units on, entries of two
+        bcc :+                          ; and three lines: planes of four blocks
+        ldy eh
+        dey
+        beq :+
+        lda #>blk_g4
+        sta @g1 + 2
+        lda #>blk_run4
+        sta @r0 + 2
+:       jmp @walk
 @last:  lda #0
         sta RBH,x
         sta RBL,x
-        lda kcl
-        sta RKL,x
-        lda kch
-        sta RKH,x
-        lda wlv
-        sta RL,x
+        jsr occl
         txa
         bne :+
         jsr skyof
 :       rts
+
+; Region X (from the last one's end to depth row RBH.RBL, on the plane hn): its step,
+; or hidden (RKH $FF: compute passes its rows without a line).  Behind a
+; crest the road first falls away under the line of sight (hn negative):
+; debt is how many lines it is below what was last seen (8.8).  A plane
+; that rises again pays that off, hn / 256 lines a row, and shows from the
+; row where nothing is owed: there the region is split, so the far road
+; stands on the crest, as narrow as it is that far away.  Uses A, Y, t2,
+; t3, mA, mB, mR; may add a region.
+occl:   lda wlv
+        sta RL,x
+        lda #0                          ; t3.t2 = where it starts: the last
+        ldy #ROW_BOT                    ; region's end, or the window's bottom
+        cpx #0
+        beq :+
+        lda RBL - 1,x
+        ldy RBH - 1,x
+:       sta t2
+        sty t3
+        sec                             ; mB = its rows / 2
+        sbc RBL,x
+        sta mB
+        tya
+        sbc RBH,x
+        lsr
+        sta mB + 1
+        ror mB
+        lda hn + 1
+        bmi @calc
+        bne @over
+        lda hn
+        cmp #16
+        bcc @hide                       ; (seen edge on)
+@over:  lda debt
+        ora debt + 1
+        bne @calc
+@show:  lda kcl
+        sta RKL,x
+        lda kch
+        sta RKH,x
+        rts
+@calc:  lda hn                          ; the lines it rises (or falls, hn
+        sta mA                          ; negative): rows * hn / 256
+        lda hn + 1
+        sta mA + 1
+        jsr mul16
+        asl mR + 1
+        rol mR + 2
+        rol mR + 3
+        bmi @under
+        bne @part
+        lda debt
+        cmp mR + 1
+        lda debt + 1
+        sbc mR + 2
+        bcc @part
+@under: sec                             ; debt -= that: not all paid yet, or
+        lda debt                        ; more owed
+        sbc mR + 1
+        sta debt
+        lda debt + 1
+        sbc mR + 2
+        sta debt + 1
+        bpl @hide
+        lda #$7F                        ; (127 lines at most)
+        sta debt + 1
+@hide:  lda #$FF
+        sta RKH,x
+        rts
+@part:  cpx #NREG - 1
+        bcs @paid
+        ldy eh                          ; (entries of two and three lines:
+        dey                             ; all of it hidden)
+        beq :+
+        lda #0
+        sta debt
+        sta debt + 1
+        jmp @hide
+:       lda kcl                         ; the rows hidden: debt * the step
+        sta mA
+        lda kch
+        sta mA + 1
+        lda debt
+        sta mB
+        lda debt + 1
+        sta mB + 1
+        jsr mul16
+        lda RBL,x                       ; the region moves up one, the hidden
+        sta RBL + 1,x                   ; part before it
+        lda RBH,x
+        sta RBH + 1,x
+        sec
+        lda t2
+        sbc mR + 1
+        sta RBL,x
+        lda t3
+        sbc mR + 2
+        sta RBH,x
+        lda #$FF
+        sta RKH,x
+        inx
+        lda wlv
+        sta RL,x
+@paid:  lda #0
+        sta debt
+        sta debt + 1
+        jmp @show
 
 ; skyv = the sky's scroll Y: its horizon row on the window line where a
 ; level road would end, scr_h - 160 * H / 256 + grade, for the first plane
@@ -1603,8 +1706,8 @@ skyof:  lda hn                          ; 5 H / 8
         rts
 
 ; kcl, kch = the depth step an entry (8.8) of a plane the camera is hn
-; over: eh * 65536 / hn, 16 rows a line at most (hn under 16, or the plane
-; over the camera: behind a crest).  Three-line entries: from ktab3; two:
+; over: eh * 65536 / hn (nothing for hn under 16 or negative: behind a
+; crest, occl hides it).  Three-line entries: from ktab3; two:
 ; ktab, doubled; one: the maths unit's division, or ktab and the next
 ; value, for hn's two low bits.  Uses A, Y, t0, t1.
 kofh:   lda hn + 1
@@ -1634,7 +1737,7 @@ kofh:   lda hn + 1
         lda ktab3_hi,y
         sta kch
         rts
-@jmax:  jmp @max
+@jmax:  rts                             ; (hidden: occl)
 @jbig:  jmp @big
 @jdiv:  jmp @div
 @two:   lda ktab_lo,y
@@ -1679,8 +1782,6 @@ kofh:   lda hn + 1
         bcs @rts
         dec kch
 @rts:   rts
-@max:   ldy #0                          ; (ktab's first: 16 rows)
-        beq @tab
 @big:   cmp #$10                        ; 1024 on: by hn / 16, a quarter of it
         bcc :+
         ldy #255
@@ -1719,7 +1820,7 @@ kofh:   lda hn + 1
         lda hn + 1
         sbc #0
         bcs :+
-        jmp @max
+        rts
 :       lda #$FF
         sta VICX_MATH_AL
         sta VICX_MATH_AH
@@ -1831,6 +1932,7 @@ compute:
         sta pl
         sta ph
         sta rblo
+        sta hid_hi
         lda #ROW_BOT
         sta rh
         lda #255
@@ -2099,7 +2201,60 @@ compute:
         lda ph
         sbc mR + 1
         sta ph
-@slope: ; dlin = -(plat15 + B) * step / 256 (r falls by the step an entry:
+@slope: ldy ri
+        lda RKH,y
+        cmp #$FF
+        bne @vis
+        ; a hidden region: r goes to its end without a line, lin with it
+        ; (-(plat15 + B) * rows / 256)
+        sec
+        lda rl
+        sbc rblo
+        sta mB
+        lda rh
+        sbc rbhi
+        bcc @hnx                        ; (past it already)
+        lsr
+        sta mB + 1
+        ror mB
+        lda hid_hi                      ; the nearest one: for the objects
+        bne :+
+        lda rh
+        sta hid_hi
+        lda rbhi
+        sta hid_lo
+:       lda rblo
+        sta rl
+        lda rbhi
+        sta rh
+        cmp #3
+        bcs :+
+        jmp @end
+:       clc
+        lda plat15
+        adc pl
+        sta mA
+        lda plat15 + 1
+        adc ph
+        sta mA + 1
+        jsr mul16
+        ldy #2
+:       sec
+        lda linf
+        sbc mR + 1
+        sta linf
+        lda linl
+        sbc mR + 2
+        sta linl
+        lda linh
+        sbc mR + 3
+        sta linh
+        dey
+        bne :-
+@hnx:   inc ri
+        ldy ri
+        jmp @kset
+@vis:   ; dlin = -(plat15 + B) * step / 256 (r falls by the step an entry:
         ; the car's place across the road and the curve's B, both times r)
         clc
         lda plat15
@@ -3465,7 +3620,11 @@ project:
         sta o_rr,x
         cmp #ROW_BOT + 12
         bcs @out
-        tay                             ; its size: too small to see?
+        cmp hid_hi                      ; behind a crest?
+        bcs :+
+        cmp hid_lo
+        bcs @out
+:       tay                             ; its size: too small to see?
         lda o_kind,x
         bne :+
         lda csz,y
@@ -4069,18 +4228,6 @@ glyph:  lda #0
 .rodata
 
 quarter: .byte 0, 64, 128, 192
-cqt_lo:  .repeat 9, L                 ; the A / r tables of levels -4 to 4
-         .byte <(cq_lo + L * 161)
-         .endrepeat
-cqt_hi:  .repeat 9, L
-         .byte >(cq_lo + L * 161)
-         .endrepeat
-cqh_lo:  .repeat 9, L
-         .byte <(cq_hi + L * 161)
-         .endrepeat
-cqh_hi:  .repeat 9, L
-         .byte >(cq_hi + L * 161)
-         .endrepeat
 lane_lo: .byte <-LANE, 0, <LANE, <370       ; (and the grass, for a test)
 lane_hi: .byte >-LANE, 0, >LANE, >370
 buf_exl: .byte >EXL0, >EXL1
@@ -4180,6 +4327,9 @@ RKL:        .res NREG
 RKH:        .res NREG
 RL:         .res NREG
 plat15:     .res 2
+debt:       .res 2              ; regions: lines the road is below the last seen, 8.8
+hid_hi:     .res 1              ; compute: the nearest hidden rows, hid_lo up to this
+hid_lo:     .res 1
 skyv:       .res 2              ; the sky's scroll Y
 blk:        .res 1
 si:         .res 1              ; the car's segment
