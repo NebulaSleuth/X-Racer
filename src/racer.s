@@ -57,13 +57,14 @@
 ;   RACER_PLAY      a game at once, driven by the autopilot (=2: into the
 ;                   traffic, =3: on the grass among the roadside objects)
 ;   RACER_HITS      exit code: the collisions in 600 steps
+;   RACER_POS=n     the run starts at block n of the lap's 256
 ;   RACER_TURBO=n   with RACER_EH=1, turbo's road at 1 MHz: the game stops
 ;                   at step n (t_frz) and the road IRQs write every third
 ;                   entry, a different third each frame, so three frames
 ;                   in a row hold every line as turbo shows it
 ;   RACER_STEP      exit code: the most cycles a step of steps 64-4095
 ;                   took, interrupts and all, / 256 (=2: the steps that
-;                   took three frames or more)
+;                   took three frames or more; =3: those / 16)
 ;   RACER_PROF=n    exit code: the cycles call n of the main loop (PCALL)
 ;                   takes, interrupts off, averaged, / 128; with RACER_PMAX
 ;                   the most of steps 64-4095, / 256
@@ -76,12 +77,13 @@ NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FE
 HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
-LD_IN        = $4000                ; the loader's buffer, above this program
-LD_OUT       = $6100                ; (to $80FF: nothing else uses $6000-$80FF)
+LD_IN        = $4400                ; the loader's buffer, above this program
+LD_OUT       = $6500                ; (to $84FF: nothing else uses $6000-$9FFF)
 .include "demo.inc"
 .include "assets.inc"
 .include "tables.inc"
 .include "racer_gen.inc"
+.assert <blk_g = 0 && <blk_run = 0 && <blk_g2 = 0 && <blk_run2 = 0, error, "the block tables are not on pages"
 .import __BSS_RUN__, __BSS_SIZE__
 
 ; --- VRAM -------------------------------------------------------------------
@@ -142,7 +144,7 @@ ORDER   = (3 << VICX_ORDER_SPR) | (1 << VICX_ORDER_L0) | (2 << VICX_ORDER_L1)
 
 ROW_BOT  = 160                  ; the depth row at the bottom of the window
 SCUT     = 22                   ; no stripes above this depth row
-NREG     = 6                    ; regions at most
+NREG     = 16                   ; regions at most
 MAXSPD   = 28 * 256             ; units a frame, 8.8
 ZNEAR    = 380                  ; closer than this: passed
 ZFAR     = 8192                 ; further: too small to draw
@@ -203,6 +205,16 @@ dlev    = $4C
 pvl     = $4D                   ; compute: the last entry's scroll X
 pvh     = $4E
 lp      = $4F                   ; 2: compute: the last entry
+hn      = $52                   ; 2: regions: the camera's height over the plane
+wb      = $54                   ; the block, its grade and its curve's level
+wg      = $55
+wlv     = $56
+zl4     = $57                   ; zb's low byte / 16 and / 64
+zl6     = $58
+kcl     = $59                   ; the plane's depth step
+kch     = $5A
+rblo    = $5B                   ; compute: the region's end, 8.8
+rbhi    = $5C
 nlo     = $34                   ; binary search
 nhi     = $35
 rr      = $36                   ; an object's depth row
@@ -630,12 +642,9 @@ handover:
         sec
         sbc #1
         sta p_line                      ; written during the line before it
-        lda #<HORIZON                   ; the sky's horizon at the road's top
-        sec
-        sbc t0
+        lda skyv                        ; the sky's horizon (regions)
         sta p_skyy
-        lda #>HORIZON
-        sbc #0
+        lda skyv + 1
         and #$0F
         sta p_skyy + 1
         lda skyx + 1
@@ -722,14 +731,28 @@ step_end:
         bcc @cnt
         inc prof_s + 1
         bne @cnt
+  .if RACER_STEP = 3
+        inc prof_s + 2
+  .else
         dec prof_s + 1
+  .endif
 @cnt:   inc prof_n
         bne :+
         inc prof_n + 1
 :       lda prof_n + 1
         cmp #>4096
         bne @no
-  .if RACER_STEP = 2
+  .if RACER_STEP = 3
+        lda prof_s + 1
+        lsr prof_s + 2
+        ror
+        lsr prof_s + 2
+        ror
+        lsr prof_s + 2
+        ror
+        lsr prof_s + 2
+        ror
+  .elseif RACER_STEP = 2
         lda prof_s + 1
   .else
         lda prof_s
@@ -1176,8 +1199,8 @@ music:  lda VICX_DMA_CMD                ; a DMA of the main program's first
 
 ; --- the track ------------------------------------------------------------------
 
-; The segment the car is on (si), the camera's slope following the road's,
-; the push out of the curves, the sky's scroll.
+; The segment the car is on (si), the push out of the curves, the sky's
+; scroll.
 track:
         lda pos1                        ; the 1 KB block in the lap
         lsr
@@ -1210,89 +1233,6 @@ track:
         stx si
         jmp @find
 @found:
-        ; the road's slope where the car is: from the last segment's to this
-        ; one's over the first two blocks (2048 units), as the view draws it
-        ; (compute), so a hill's foot and crest come gradually: tg (8.8) =
-        ; last * 256 + (this - last) * f, f = the way in / 8 (0-255)
-        ldy si
-        lda blk
-        sec
-        sbc seg_blk,y
-        cmp #2
-        bcs @tgfull
-        asl                             ; f: (block (0-1) * 4 + (pos1 & 3))
-        asl                             ; * 32 + pos0 / 8
-        sta t0
-        lda pos1
-        and #3
-        ora t0
-        asl
-        asl
-        asl
-        asl
-        asl
-        sta t0
-        lda pos0
-        lsr
-        lsr
-        lsr
-        ora t0
-        sta mB
-        lda #0
-        sta mB + 1
-        ldx si                          ; the last segment
-        dex
-        bpl :+
-        ldx #NSEG - 1
-:       lda seg_g,y                     ; this - last
-        sec
-        sbc seg_g,x                     ; (-63..63: no overflow)
-        sta mA
-        and #$80
-        beq :+
-        lda #$FF
-:       sta mA + 1
-        stx t2
-        jsr mul16
-        ldx t2
-        lda mR
-        sta tg
-        lda seg_g,x
-        clc
-        adc mR + 1
-        sta tg + 1
-        jmp @tgok
-@tgfull:
-        lda #0
-        sta tg
-        lda seg_g,y
-        sta tg + 1
-@tgok:
-        ; the camera's slope follows: gcam += (tg - gcam) / 8, once a frame
-        ldx dt
-@cam:   sec                             ; tg - gcam
-        lda tg
-        sbc gcam
-        sta t0
-        lda tg + 1
-        sbc gcam + 1
-        sta t1
-        ldy #3
-:       lda t1
-        cmp #$80
-        ror t1
-        ror t0
-        dey
-        bne :-
-        clc
-        lda gcam
-        adc t0
-        sta gcam
-        lda gcam + 1
-        adc t1
-        sta gcam + 1
-        dex
-        bne @cam
         ; the push out of the curve: (curve * speed) / 128, a frame
         ldy si
         lda seg_c,y
@@ -1355,11 +1295,26 @@ track:
         jsr checkpoint
 :       rts
 
-; The regions in view, from the car out: for each, where it ends (a depth
-; row: RB, 0 for the last), its depth step an entry (RK), its curve's
-; level (RL, -4 to 4) and scroll X's change an entry for the car's place
-; across the road (RV: that moves the road's centre in proportion to the
-; depth row).
+; The regions in view, from the car out: stretches of road of one grade and
+; one curve.  For each, where it ends (a depth row, 8.8: RBH and RBL, 0 for
+; the last), its depth step an entry (RK) and its curve's level (RL, -4 to
+; 4).
+;
+; The hills: the lap is 256 blocks of 1024 units, each a plane with its own
+; grade (blk_g, build.py's racer_grades: the changes are small, so a hill
+; is a row of slight bends).  Seen from the camera, a plane's depth rows go
+; by evenly down the screen, 256 / H rows a line, H the camera's height
+; over that plane where the camera is (256: its height over the road it
+; stands on), and at a bend d in the grade z units ahead H changes by
+; d * z / 256.  So a rise ahead takes more lines and stands up over the
+; horizon, a drop takes fewer, and where H comes to nothing the road beyond
+; is behind the crest (its rows go by 16 a line).  The sky's horizon is
+; where a level road would end: the first plane's vanishing line, lower by
+; its grade.
+;
+; With one-line entries (turbo) every block is a plane, out to depth row 3;
+; with two and three lines the planes are two blocks long (blk_g2) and end
+; at depth row 4: about 300 cycles a plane here, and as many in compute.
 regions:
         ; plat15 = plat * 1.5
         lda plath
@@ -1375,177 +1330,427 @@ regions:
         lda t1
         adc plath
         sta plat15 + 1
-        lda #0
-        sta far
-        ; zb: the distance to the end of segment si
-        ldx si
-        jsr next_seg                    ; Y: the next
-        lda seg_blk,y
-        sec
-        sbc blk
-        sta t2                          ; whole blocks to its start
-        cmp #32
+        lda #>blk_g                     ; the tables for the entry's height
+        ldx #>blk_run
+        ldy #$55                        ; (21760 units: depth row 3)
+        lda eh
+        cmp #2
+        lda #>blk_g
         bcc :+
-        inc far
-:       lda pos1
-        and #3
-        sta t0
-        lda t2
-        asl
-        asl
-        sta t1
-        sec
+        lda #>blk_g2
+        ldx #>blk_run2
+        ldy #$40
+:       sta @g0 + 2
+        sta @g1 + 2
+        stx @r0 + 2
+        sty @zend + 1
+        ldy blk                         ; from the car's block
+        sty wb
+@g0:    lda blk_g,y
+        sta wg
+        lda blk_lv,y
+        sta wlv
+        sec                             ; zb: to the next block's start
         lda #0
         sbc pos0
         sta zb
-        lda t1
+        lda pos1
+        and #3
+        sta t0
+        lda #4
         sbc t0
         sta zb + 1
-        stx t3                          ; t3: the segment
-        lda tg                          ; k0: the depth step for the slope
-        asl                             ; under the car (tg, rounded): the
-        lda tg + 1                      ; road starts with it (compute)
-        adc #0
-        jsr kof
-        lda mB
-        sta k0
-        lda mB + 1
-        sta k0 + 1
+        lda zb                          ; (its low byte / 16 and / 64, for
+        lsr                             ; the tables of depth rows)
+        lsr
+        lsr
+        lsr
+        sta zl4
+        lsr
+        lsr
+        sta zl6
+        lda #0                          ; H = 256: a row a line
+        sta hn
+        sta kcl
+        lda #1
+        sta hn + 1
+        lda eh
+        sta kch
         ldx #0                          ; X: the region
-@reg:   ldy t3
-        ; the depth step: the slope against the camera's, from ktab; times eh
-        lda seg_g,y
-        jsr kof
-        lda mB
-        sta RKL,x
-        lda mB + 1
-        sta RKH,x
-        ; the lateral term: vlat = -(plat15 * step) / 256, scroll X's
-        ; change an entry for the car's place across the road (the last
-        ; region's again when the step is the same)
-        cpx #0
-        beq @vl
-        lda RKL,x
-        cmp RKL - 1,x
-        bne @vl
-        lda RKH,x
-        cmp RKH - 1,x
-        bne @vl
-        lda RVL - 1,x
-        sta RVL,x
-        lda RVH - 1,x
-        sta RVH,x
-        jmp @vd
-@vl:    lda plat15
-        sta mA
-        lda plat15 + 1
-        sta mA + 1
-        stx t2
-        jsr mul16
-        ldx t2
-        sec
-        lda #0
-        sbc mR + 1
-        sta RVL,x
-        lda #0
-        sbc mR + 2
-        sta RVH,x
-@vd:
-        ; the curve's level, -4 to 4 (tables.inc)
-        ldy t3
-        lda seg_lv,y
-        sta RL,x
-        ; where it ends
-        lda far
-        bne @last
-        cpx #NREG - 1
-        beq @last
-        stx t2                          ; its depth row
-        jsr recip
-        ldx t2
-        cmp #4                          ; beyond depth row 4: the horizon
-        bcc @last
-        sta RB,x
-        inx
-        ; the next segment; zb += its length
-        stx t2
-        ldx t3
-        jsr next_seg
-        sty t3
+@walk:  ldy wb
+@r0:    lda blk_run,y                   ; blocks to the next change
+        cmp #22
+        bcs @jlast
+        tay
+        clc
+        adc wb
+        sta wb
+        dey                             ; zb += (n - 1) * 1024
         tya
-        tax
-        jsr next_seg
-        lda seg_blk,y
-        sec
-        sbc seg_blk,x                   ; its length in blocks (mod 256)
-        ldx t2
         asl
         asl
-        bcs @farn
         clc
         adc zb + 1
-        bcs @farn
-        bmi @farn
         sta zb + 1
-        jmp @reg
-@farn:  inc far
-        jmp @reg
+@zend:  cmp #$55                        ; the road's end
+        bcc :+
+@jlast: jmp @last
+:       ; its depth row: whole rows under 4096 units (rn), sixteenths beyond
+        ; (rq); not in view under 410
+        cmp #$10
+        bcs @far
+        cmp #2
+        bcs :+
+        cmp #1
+        bcc @bend
+        ldy zb
+        cpy #$9A
+        bcc @bend
+:       asl
+        asl
+        asl
+        asl
+        ora zl4
+        tay
+        lda rn,y
+        sta RBH,x
+        lda #0
+        sta RBL,x
+        beq @reg
+@far:   asl
+        asl
+        ora zl6
+        bcs :+
+        sbc #63                         ; (carry clear: - 64)
+        tay
+        lda rq,y
+        bcs @spl                        ; (always)
+:       tay
+        lda rq + 192,y
+@spl:   tay
+        lsr
+        lsr
+        lsr
+        lsr
+        sta RBH,x
+        tya
+        asl
+        asl
+        asl
+        asl
+        sta RBL,x
+@reg:   lda kcl                         ; the region that ends here
+        sta RKL,x
+        lda kch
+        sta RKH,x
+        lda wlv
+        sta RL,x
+        txa
+        bne :+
+        jsr skyof
+:       inx
+@bend:  ldy wb                          ; beyond: the curve's level, and H
+        lda blk_lv,y                    ; += bend * zb / 256
+        sta wlv
+@g1:    lda blk_g,y
+        tay
+        sec
+        sbc wg
+        sty wg
+        bne :+
+        jmp @next
+:       ldy has_math
+        beq @soft
+        sta VICX_MATH_BL
+        ldy #0
+        cmp #$80
+        bcc :+
+        dey
+:       sty VICX_MATH_BH
+        lda zb
+        sta VICX_MATH_AL
+        lda zb + 1
+        sta VICX_MATH_AH
+        lda #VICX_MATH_MULS
+        sta VICX_MATH_OP
+:       lda VICX_MATH_OP
+        bmi :-
+        clc
+        lda hn
+        adc VICX_MATH_R1
+        sta hn
+        lda hn + 1
+        adc VICX_MATH_R2
+        sta hn + 1
+        jmp @k
+@soft:  cmp #0                          ; |bend| times zb, added up
+        php
+        bpl :+
+        eor #$FF
+        clc
+        adc #1
+:       tay
+        lda #0
+        sta mR
+        sta mR + 1
+        sta mR + 2
+:       clc
+        lda mR
+        adc zb
+        sta mR
+        lda mR + 1
+        adc zb + 1
+        sta mR + 1
+        bcc :+
+        inc mR + 2
+:       dey
+        bne :--
+        plp
+        bmi :+
+        clc
+        lda hn
+        adc mR + 1
+        sta hn
+        lda hn + 1
+        adc mR + 2
+        sta hn + 1
+        jmp @k
+:       sec
+        lda hn
+        sbc mR + 1
+        sta hn
+        lda hn + 1
+        sbc mR + 2
+        sta hn + 1
+@k:     jsr kofh
+@next:  cpx #NREG - 1
+        bcs @last
+        lda zb + 1                      ; to the block after it
+        clc
+        adc #4
+        sta zb + 1
+        jmp @walk
 @last:  lda #0
-        sta RB,x
+        sta RBH,x
+        sta RBL,x
+        lda kcl
+        sta RKL,x
+        lda kch
+        sta RKH,x
+        lda wlv
+        sta RL,x
+        txa
+        bne :+
+        jsr skyof
+:       rts
+
+; skyv = the sky's scroll Y: its horizon row on the window line where a
+; level road would end, scr_h - 160 * H / 256 + grade, for the first plane
+; in view (H in hn, its grade in wg).  Uses A, Y, t0, t1.
+skyof:  lda hn                          ; 5 H / 8
+        sta t0
+        lda hn + 1
+        sta t1
+        asl t0
+        rol t1
+        asl t0
+        rol t1
+        clc
+        lda t0
+        adc hn
+        sta t0
+        lda t1
+        adc hn + 1
+        lsr
+        ror t0
+        lsr
+        ror t0
+        lsr
+        ror t0
+        sta t1
+        clc                             ; + HORIZON - scr_h
+        lda t0
+        adc #<HORIZON
+        sta t0
+        lda t1
+        adc #>HORIZON
+        sta t1
+        sec
+        lda t0
+        sbc scr_h
+        sta t0
+        lda t1
+        sbc scr_h + 1
+        sta t1
+        ldy #0                          ; - the grade
+        lda wg
+        bpl :+
+        dey
+:       sty skyv + 1
+        sec
+        lda t0
+        sbc wg
+        sta skyv
+        lda t1
+        sbc skyv + 1
+        sta skyv + 1
         rts
 
-; mB = the depth step an entry (8.8) for a road of slope A (signed):
-; ktab of the slope against the camera's, times eh.  Uses A, Y, t0, t1.
-kof:
-        sec
-        sbc gcam + 1
-        bvc :+
-        eor #$80                        ; (overflowed: the sign is wrong)
-:       bmi @neg
-        cmp #32
-        bcc @sl
-        lda #31
-        bne @sl
-@neg:   cmp #<-32
-        bcs @sl
-        lda #<-32
-@sl:    clc
-        adc #32
-        tay
-        lda ktab_lo,y
-        sta mB
-        lda ktab_hi,y
-        sta mB + 1
-        lda eh                          ; times the entry's lines
-        cmp #2
-        bcc @rts
-        lda mB
-        sta t0
-        lda mB + 1
-        sta t1
-        asl mB
-        rol mB + 1
-        lda eh
-        cmp #3
-        bne @rts
-        clc
-        lda mB
-        adc t0
-        sta mB
-        lda mB + 1
-        adc t1
-        sta mB + 1
-@rts:   rts
-
-; Y = the segment after segment X.
-next_seg:
-        txa
-        tay
-        iny
-        cpy #NSEG
+; kcl, kch = the depth step an entry (8.8) of a plane the camera is hn
+; over: eh * 65536 / hn, 16 rows a line at most (hn under 16, or the plane
+; over the camera: behind a crest).  Three-line entries: from ktab3; two:
+; ktab, doubled; one: the maths unit's division, or ktab and the next
+; value, for hn's two low bits.  Uses A, Y, t0, t1.
+kofh:   lda hn + 1
+        bmi @jmax
+        cmp #4
+        bcs @jbig
+        ldy eh
+        dey
         bne :+
-        ldy #0
-:       rts
+        ldy has_math
+        bne @jdiv
+:       lsr                             ; Y = hn / 4
+        sta t1
+        lda hn
+        ror
+        lsr t1
+        ror
+        tay
+        cpy #4
+        bcc @jmax
+@tab:   lda eh
+        cmp #2
+        beq @two
+        bcc @one
+        lda ktab3_lo,y
+        sta kcl
+        lda ktab3_hi,y
+        sta kch
+        rts
+@jmax:  jmp @max
+@jbig:  jmp @big
+@jdiv:  jmp @div
+@two:   lda ktab_lo,y
+        asl
+        sta kcl
+        lda ktab_hi,y
+        rol
+        sta kch
+        rts
+@one:   lda ktab_hi,y
+        sta kch
+        sec                             ; less (this - the next) * (hn & 3) / 4
+        lda ktab_lo,y
+        sta kcl
+        sbc ktab_lo + 1,y
+        sta t0                          ; (under 256 from hn = 64 on)
+        lda ktab_hi,y
+        sbc ktab_hi + 1,y
+        bne @rts
+        lda hn
+        and #3
+        beq @rts
+        sta t1
+        lda #0
+        lsr t1
+        bcc :+
+        lsr t0                          ; a quarter
+        lsr t0
+        lda t0
+        asl t0
+        asl t0
+:       lsr t1
+        bcc :+
+        lsr t0                          ; a half
+        clc
+        adc t0
+:       sta t0
+        sec
+        lda kcl
+        sbc t0
+        sta kcl
+        bcs @rts
+        dec kch
+@rts:   rts
+@max:   ldy #0                          ; (ktab's first: 16 rows)
+        beq @tab
+@big:   cmp #$10                        ; 1024 on: by hn / 16, a quarter of it
+        bcc :+
+        ldy #255
+        bne @bq
+:       sta t1
+        lda hn
+        lsr t1
+        ror
+        lsr t1
+        ror
+        lsr t1
+        ror
+        lsr t1
+        ror
+        tay
+@bq:    lda eh
+        pha
+        cmp #2
+        bcs :+
+        lda #2                          ; (one line: no rounding off)
+        sta eh
+:       jsr @tab
+        pla
+        sta eh
+        cmp #2
+        bcs :+
+        lsr kch                         ; (it was doubled)
+        ror kcl
+:       lsr kch
+        ror kcl
+        lsr kch
+        ror kcl
+        rts
+@div:   lda hn
+        cmp #16
+        lda hn + 1
+        sbc #0
+        bcs :+
+        jmp @max
+:       lda #$FF
+        sta VICX_MATH_AL
+        sta VICX_MATH_AH
+        lda hn
+        sta VICX_MATH_BL
+        lda hn + 1
+        sta VICX_MATH_BH
+        lda #VICX_MATH_DIVU
+        sta VICX_MATH_OP
+:       lda VICX_MATH_OP
+        bmi :-
+        lda VICX_MATH_QUOT
+        sta kcl
+        lda VICX_MATH_QUOT + 1
+        sta kch
+        rts
+
+; A = 16 times the depth row of distance zb (4096 to 21845), from rq.  Uses
+; Y, t0, t1.
+rq16:   lda zb                          ; zb / 64 - 64
+        asl
+        sta t0
+        lda zb + 1
+        rol
+        sta t1
+        asl t0
+        rol t1
+        bcs :+
+        lda t1
+        sec
+        sbc #64
+        tay
+        lda rq,y
+        rts
+:       ldy t1
+        lda rq + 192,y
+        rts
 
 ; --- the road: computing the entries -------------------------------------------
 
@@ -1573,15 +1778,6 @@ next_seg:
 compute:
         lda #$2C                        ; (BIT: no limit below SCUT)
         sta @lim
-        sta @kr                         ; (BIT: the step not ramping)
-        lda #6                          ; (for the ramps' lengths)
-        clc
-        adc eh
-        sta ksb
-        lda #8                          ; at most 128, 64, 32 entries (the
-        sec                             ; cycles at 1 MHz)
-        sbc eh
-        sta kmax
         ldx bufw
         lda #0
         sta bx_exl
@@ -1628,6 +1824,7 @@ compute:
         sta clev                        ; (level 0 below the first region)
         sta pl
         sta ph
+        sta rblo
         lda #ROW_BOT
         sta rh
         lda #255
@@ -1636,9 +1833,9 @@ compute:
         ldx #0
 @ent:   lda rh
         cmp rbn
-        bcs :+
+        bcs @go
         jmp @newreg
-:       tay
+@go:    tay
         sbc YK,x                        ; scroll Y: row r on the entry's line
 @eyl:   sta EYL0,x
         lda linf                        ; scroll X: lin (rounded) + the
@@ -1672,8 +1869,7 @@ compute:
         bcc @end
         cmp #3                          ; (rows 0-2: hardly a road)
         bcc @end
-@kr:    bit @kstep                      ; (JMP while the step ramps)
-@kret:  clc                             ; lin += dlin
+        clc                             ; lin += dlin
         lda linf
 @dl:    adc #0
         sta linf
@@ -1688,23 +1884,6 @@ compute:
         bcc @ent
 @end:   stx nent
         rts
-@kstep: dec kn                          ; the step ramps: k += kd, the last
-        beq @klast                      ; time k = the target
-        clc
-        lda @kl + 1
-        adc kd
-        sta @kl + 1
-        lda @kh + 1
-        adc kd + 1
-        sta @kh + 1
-        jmp @kret
-@klast: lda kt
-        sta @kl + 1
-        lda kt + 1
-        sta @kh + 1
-        lda #$2C                        ; (BIT)
-        sta @kr
-        jmp @kret
 @clamp: lda sxh                         ; (scroll X 0-640: the road in sight)
         bmi :+
         lda #$80                        ; past 640
@@ -1759,65 +1938,98 @@ compute:
         cmp rbreal                      ; the region's end?
         bcc :+
         jmp @strc
-:       ldy ri
-        ; the depth step: it starts as the road's under the car (k0, its
-        ; slope blended in track) and ramps to each region's over about
-        ; 2048 units of road, so a hill's crest and foot are round
-        bne :+                          ; (the first: from k0, under the car)
-        lda k0
-        sta @kl + 1
-        lda k0 + 1
-        sta @kh + 1
-:       lda RKL,y
-        sta kt
+:       ldy rblo                        ; (it ends within a row: past that?)
+        beq @rend
+        adc #1
+        cmp rbreal
+        bcc @rend
+        lda rl
+        cmp rblo
+        bcc @rend
+        lda rh                          ; not yet
         sec
-        sbc @kl + 1
+        jmp @go
+@rend:  ldy ri
+        bne :+
+        jmp @kset
+:       ; The last step went past the region's end by rows of the old
+        ; size.  Where the new step is under half of that (a rise beyond a
+        ; crest or a dip), the rows past the end are scaled down by halves
+        ; as the step is, or lines of the far road would come and go as the
+        ; car moves; lin (the road's centre) follows the depth row.
+        lda RKL,y
+        asl
         sta t0
         lda RKH,y
-        sta kt + 1
-        sbc @kh + 1
+        rol
         sta t1
-        ora t0
-        beq @kok                        ; (the same step)
-        ; over 2048 units of road: about r * r / 32 lines here, so 1 << ksh
-        ; entries, ksh = 2 * (r's bits) - 6 - eh, kept within 1 to 8 - eh
-        lda rh
-        ldy #0
-:       iny
-        lsr
-        bne :-
-        tya
-        asl
-        sec
-        sbc ksb
-        beq @k1
-        bpl :+
-@k1:    lda #1
-:       cmp kmax
-        bcc :+
-        lda kmax
-:       sta ksh
-        ldy ksh
-:       lda t1                          ; kd = (target - k) >> ksh
-        cmp #$80
-        ror t1
-        ror t0
-        dey
-        bne :-
-        lda t0
-        sta kd
-        lda t1
-        sta kd + 1
-        lda #1
-        ldy ksh
-:       asl
-        dey
-        bne :-
-        sta kn
-        lda #$4C                        ; (JMP)
-        sta @kr
-@kok:   ldy ri
-        lda RB,y
+        lda @kl + 1
+        cmp t0
+        lda @kh + 1
+        sbc t1
+        bcs :+
+        jmp @kset
+:       sec                             ; rows past the end
+        lda rblo
+        sbc rl
+        sta t2
+        sta mB
+        lda rbhi
+        sbc rh
+        sta t3
+        sta mB + 1
+:       lsr t3
+        ror t2
+        asl t0
+        rol t1
+        lda @kl + 1
+        cmp t0
+        lda @kh + 1
+        sbc t1
+        bcs :-
+        sec                             ; the depth row
+        lda rblo
+        sbc t2
+        sta rl
+        lda rbhi
+        sbc t3
+        sta rh
+        sec                             ; lin += (plat15 + B) * its change / 256
+        lda mB
+        sbc t2
+        sta mB
+        lda mB + 1
+        sbc t3
+        sta mB + 1
+        clc
+        lda plat15
+        adc pl
+        sta mA
+        lda plat15 + 1
+        adc ph
+        sta mA + 1
+        jsr mul16
+        clc
+        lda linf
+        adc mR + 1
+        sta linf
+        lda linl
+        adc mR + 2
+        sta linl
+        lda linh
+        adc mR + 3
+        sta linh
+        ldy ri
+@kset:  lda RKL,y                       ; the depth step
+        sta @kl + 1
+        lda RKH,y
+        sta @kh + 1
+        lda RBL,y                       ; where it ends: rbreal the first
+        sta rblo                        ; whole row at or past that
+        cmp #1
+        lda RBH,y
+        sta rbhi
+        adc #0
         sta rbreal
         lda RL,y                        ; dL: the change of level
         sta t0
@@ -1881,19 +2093,14 @@ compute:
         lda ph
         sbc mR + 1
         sta ph
-@slope: ; dlin = RV - B * step / 256 (r falls by the step an entry)
-        lda pl
-        ora ph
-        bne :+
-        ldy ri                          ; (B = 0: the road straight so far)
-        lda RVL,y
-        sta @dl + 1
-        lda RVH,y
-        sta @dh + 1
-        jmp @sign
-:       lda pl
+@slope: ; dlin = -(plat15 + B) * step / 256 (r falls by the step an entry:
+        ; the car's place across the road and the curve's B, both times r)
+        clc
+        lda plat15
+        adc pl
         sta mA
-        lda ph
+        lda plat15 + 1
+        adc ph
         sta mA + 1
         ldy ri
         lda RKL,y
@@ -1901,12 +2108,11 @@ compute:
         lda RKH,y
         sta mB + 1
         jsr mul16
-        ldy ri
         sec
-        lda RVL,y
+        lda #0
         sbc mR + 1
         sta @dl + 1
-        lda RVH,y
+        lda #0
         sbc mR + 2
         sta @dh + 1
 @sign:  ldy #0                          ; its sign, for lin's third byte
@@ -2072,12 +2278,15 @@ recip:  lda has_math
         tay
         lda rn,y
         rts
-@far:   lda zb                          ; rf[zb / 128]
-        asl
-        lda zb + 1
-        rol
-        tay
-        lda rf,y
+@far:   jsr rq16                        ; 16 times it, rounded
+        clc
+        adc #8
+        bcc :+
+        lda #$FF
+:       lsr
+        lsr
+        lsr
+        lsr
         rts
 
 rand:   lda seed                        ; an 8-bit LFSR
@@ -2310,8 +2519,13 @@ reset_run:
         sta platl
         sta plath
         sta si
-        sta gcam
-        sta gcam + 1
+.ifdef RACER_POS
+        lda #<(RACER_POS * 4)           ; (test: from this block)
+        sta pos1
+        lda #>(RACER_POS * 4)
+        sta pos2
+        lda #0
+.endif
         sta crash
         sta hit_t
         sta tfr
@@ -2895,19 +3109,15 @@ objects:
         cpx #NRIV                       ; passed
         bcs @free
         bcc @hidden
-:       lda o_vis,x                     ; far and shown: every other step,
-        beq @proj                       ; and not after a slow step
-        lda o_rr,x
-        cmp #96
+:       lda o_vis,x                     ; far and shown: every other step
+        beq @proj                       ; (never two in a row without: where
+        lda o_rr,x                      ; a crest hides the road, it would
+        cmp #96                         ; float)
         bcs @proj
-        lda dt
-        cmp #3
-        bcs @keep
         txa
         eor frame_c
         and #1
         bne @proj
-@keep:
         lda zb                          ; (where it is, for the order)
         sta o_rel0,x
         lda zb + 1
@@ -3964,25 +4174,15 @@ a_top:      .res 3              ; the top entry's scroll
 p_top:      .res 3
 mf:         .res 2              ; the music's frame
 mbuf:       .res 25             ; its SID registers, from XRAM
-RB:         .res NREG           ; the regions
+RBH:        .res NREG           ; the regions
+RBL:        .res NREG
 RKL:        .res NREG
 RKH:        .res NREG
 RL:         .res NREG
-RVL:        .res NREG
-RVH:        .res NREG
 plat15:     .res 2
-kt:         .res 2              ; (compute) the depth step's ramp: its target,
-kd:         .res 2              ; its change an entry,
-kn:         .res 1              ; the entries left,
-ksh:        .res 1              ; and its length (1 << ksh entries)
-ksb:        .res 1              ; 6 + eh
-kmax:       .res 1              ; 8 - eh
-far:        .res 1
+skyv:       .res 2              ; the sky's scroll Y
 blk:        .res 1
 si:         .res 1              ; the car's segment
-gcam:       .res 2              ; the camera's slope, 8.8
-tg:         .res 2              ; the road's slope where the car is, 8.8
-k0:         .res 2              ; the depth step there
 cent:       .res 2              ; the curve's push a frame
 skyx:       .res 3              ; the sky's scroll X, 16.8
 stage:      .res 1
