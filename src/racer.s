@@ -122,6 +122,7 @@ EYL1    = $A500
 YK      = $A600                 ; each entry's first window line, low byte
 STR     = $A700                 ; stripe: 4 where bit 6 of the index is set
 STR0    = $A800                 ; zeros (no stripes near the horizon)
+.assert <stpar = 0, error, "stpar (tables.inc) is not page aligned"
 SPRTAB0 = $A900                 ; the sprite table, two buffers, sent
 SPRTAB1 = $AB00                 ; each step by the last road IRQ
 CHARS   = $C000                 ; screen codes $00-$3F from the character ROM
@@ -222,6 +223,7 @@ kcl     = $59                   ; the plane's depth step
 kch     = $5A
 rblo    = $5B                   ; compute: the region's end, 8.8
 rbhi    = $5C
+stan    = $5D                   ; compute: moving stripes down to this row (0: past)
 nlo     = $34                   ; binary search
 nhi     = $35
 rr      = $36                   ; an object's depth row
@@ -1945,8 +1947,11 @@ compute:
         sta @eyl + 2
         lda #>STR
         sta @strp + 2
+        lda #$B9                        ; (LDA abs,Y)
+        sta @strp
         lda #1
         sta stron
+        sta stan
         ; lin at the bottom: 320 + plat * 240 / 256
         lda platl
         sta mA
@@ -2334,10 +2339,39 @@ compute:
         dey
 :       sty @ds + 1
         inc ri
+        lda stan                        ; still moving: where this region's
+        beq @strc                       ; bands get under RACER_SBAND
+        lda @kl + 1                     ; entries, by its step (stn)
+        lsr
+        lsr
+        lsr
+        sta t0
+        lda @kh + 1
+        cmp #8
+        bcs @stf
+        asl
+        asl
+        asl
+        asl
+        asl
+        ora t0
+        tay
+        lda stn,y
+        .byte $2C                       ; (BIT: skips the next)
+@stf:   lda #$FF
+        sta stan
 @strc:  lda rh                          ; the stripes' end
         ldy stron
         beq @nxt
-        cmp #SCUT
+        cmp stan                        ; bands too thin to move: from here
+        bcs :+                          ; the still pattern, one entry light,
+        ldy #0                          ; one dark (stpar)
+        sty stan
+        ldy #$BD                        ; (LDA abs,X)
+        sty @strp
+        ldy #>stpar
+        sty @strp + 2
+:       cmp #SCUT
         bcs @nxt
         lda #0
         sta stron
@@ -2362,11 +2396,14 @@ compute:
         sta @lim
 @nxt:   lda rbreal                      ; the next stop
         ldy stron
-        beq :+
+        beq @nx2
         cmp #SCUT
         bcs :+
         lda #SCUT
-:       sta rbn
+:       cmp stan
+        bcs @nx2
+        lda stan
+@nx2:   sta rbn
         jmp @ent
 
 ; (slim, from build.py: the most an entry's centre moves from the last one
