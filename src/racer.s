@@ -1613,8 +1613,21 @@ occl:   lda wlv
         sta debt + 1
 @hide:  lda #$FF
         sta RKH,x
-        rts
-@part:  cpx #NREG - 1
+        txa                             ; one region with the last, if that
+        beq :+                          ; is hidden and on the same curve
+        lda RKH - 1,x
+        cmp #$FF
+        bne :+
+        lda RL - 1,x
+        cmp RL,x
+        bne :+
+        lda RBL,x
+        sta RBL - 1,x
+        lda RBH,x
+        sta RBH - 1,x
+        dex
+:       rts
+@part:  cpx #NREG - 2                   ; (room for one more?)
         bcs @paid
         ldy eh                          ; (entries of two and three lines:
         dey                             ; all of it hidden)
@@ -1974,9 +1987,9 @@ compute:
         lda rh
 @kh:    sbc #0
         sta rh
-        bcc @end
+        bcc @low
         cmp #3                          ; (rows 0-2: hardly a road)
-        bcc @end
+        bcc @low
         clc                             ; lin += dlin
         lda linf
 @dl:    adc #0
@@ -1992,6 +2005,17 @@ compute:
         bcc @ent
 @end:   stx nent
         rts
+@low:   lda rbhi                        ; past the road's end; or a long step
+        cmp #3                          ; (a plane seen nearly edge on) went
+        bcc @end                        ; past its region: on from that end
+        sta rh
+        lda rblo
+        sta rl
+        inx
+        cpx nemax
+        bcs @end
+        ldy ri
+        jmp @kset
 @clamp: lda sxh                         ; (scroll X 0-640: the road in sight)
         bmi :+
         lda #$80                        ; past 640
@@ -4278,8 +4302,7 @@ msg_go:    SCR "    GO  GO  GO  "
 msg_check: SCR "   CHECKPOINT   "
 msg_over:  SCR "    TIME  UP    "
 msg_nospr:
-        .byte "THIS BUILD OF VIC-X HAS TOO FEW", 13
-        .byte "SPRITE ENTRIES FOR THIS DEMO.", 0
+        .byte "VIC-X BUILD: TOO FEW SPRITE ENTRIES.", 0
 
 .bss
 has_math:   .res 1
