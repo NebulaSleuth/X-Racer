@@ -32,9 +32,8 @@ a PNG of each picture to look at.
   racer_car.bin       the player's car: three 64x64 4-bit patterns (the
                       left half going straight, both halves turning left)
   racer_spin.bin      the player's car turned for its spin: frames 1-8
-                      (22.5 degrees each, racer_spin.py), a left and a
-                      right 64x64 4-bit pattern each (redrawn only when
-                      racer_spin.py changes: racer_spin.key)
+                      (22.5 degrees each), a left and a right 64x64 4-bit
+                      pattern each, from demos/art/racer_spin (racer_spin.py)
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
 """
@@ -825,26 +824,17 @@ def car_halves(turn):
 
 
 def spin_frames(out):
-    """Write racer_spin.bin (unless racer_spin.py is unchanged since it was
-    written) and return each frame's double-width flag."""
-    import hashlib
-    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "racer_spin.py")
-    key = hashlib.sha1(open(src, "rb").read()).hexdigest()
-    kpath, bpath = os.path.join(out, "racer_spin.key"), os.path.join(out, "racer_spin.bin")
-    if os.path.exists(kpath) and os.path.exists(bpath):
-        k = open(kpath).read().split()
-        if k and k[0] == key:
-            return [int(v) for v in k[1:]]
+    """Write racer_spin.bin from the spin's pictures (demos/art/racer_spin,
+    racer_spin.py) and return each frame's double-width flag."""
     import racer_spin
-    frames = racer_spin.frames()
+    art = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "demos", "art", "racer_spin")
+    frames = racer_spin.frames_from_pictures(art)
     data = bytearray()
     for _, left, right in frames:
         data += pack4(left, 7) + pack4(right, 7)
-    open(bpath, "wb").write(data)
-    dbl = [int(d) for d, _, _ in frames]
-    open(kpath, "w").write(" ".join([key] + [str(d) for d in dbl]))
+    open(os.path.join(out, "racer_spin.bin"), "wb").write(data)
     print(f"spin: {len(frames)} frames ({len(data)} bytes)")
-    return dbl
+    return [int(d) for d, _, _ in frames]
 
 
 # ---------------------------------------------------------------- output

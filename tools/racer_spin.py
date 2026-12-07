@@ -232,3 +232,78 @@ def frames():
         right = [int(v) for v in img[:, 64:].reshape(-1)]
         out.append((double, left, right))
     return out
+
+
+# ---------------------------------------------------------------- the frames
+
+# The spin's frames are drawn from pictures (demos/art/racer_spin/view_u.png,
+# made from the hand-drawn car by an image model, tools/racer_spin_nb.py,
+# with the solid above as the pose guide): on a magenta ground, at any
+# size.  Each is cut out, scaled to its width on screen (pixels), snapped
+# to the car bank's colours and outlined.
+WIDTHS = {1: 156, 2: 196, 3: 206, 4: 190, 5: 206, 6: 196, 7: 155, 8: 99}
+MAXH = 56                       # rows at most, above the bottom one
+
+
+def bank_rgb():
+    import gen_racer
+    return gen_racer.car_bank(gen_racer.CAR_BODY[7])      # indices 1-15
+
+
+def from_picture(path, width, half):
+    """Bank indices, (h, w) with w = width (or width / 2 with `half'),
+    the car's pixels drawn where most of a cell is car."""
+    from PIL import Image
+    im = np.asarray(Image.open(path).convert("RGB")).astype(float)
+    r, g, b = im[..., 0], im[..., 1], im[..., 2]
+    car = ~((r > 140) & (b > 140) & (g < 120) & (r - g > 70) & (b - g > 70))
+    ys, xs = np.nonzero(car)
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    im, car = im[y0:y1, x0:x1], car[y0:y1, x0:x1].astype(float)
+    h = round(width * (y1 - y0) / (x1 - x0))
+    if h > MAXH:
+        width, h = round(width * MAXH / h), MAXH
+    w = (width + 1) // 2 if half else width
+
+    def shrink(a):
+        return np.asarray(Image.fromarray(a.astype(np.float32)).resize((w, h), Image.BOX))
+    cov = shrink(car)
+    rgb = np.stack([shrink(im[..., k] * car) for k in range(3)], -1) / np.maximum(cov, 1e-6)[..., None]
+    pal = np.array(bank_rgb(), float)
+    wgt = np.array([2.0, 4.0, 3.0])
+    d = (((rgb[:, :, None, :] - pal[None, None, :, :]) ** 2) * wgt).sum(-1)
+    out = d.argmin(-1) + 1
+    out[cov < 0.5] = 0
+    return out
+
+
+def framed(img):
+    """A car picture into a 128 x 64 frame, its middle across at 64, its
+    bottom on row 62, outlined (index 1) where it meets the clear."""
+    h, w = img.shape
+    f = np.zeros((64, 128), int)
+    x0, y0 = 64 - w // 2, 63 - h
+    f[y0:y0 + h, x0:x0 + w] = img
+    o = f.copy()
+    for y in range(64):
+        for x in range(128):
+            if f[y, x]:
+                continue
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                xx, yy = x + dx, y + dy
+                if 0 <= xx < 128 and 0 <= yy < 64 and f[yy, xx]:
+                    o[y, x] = O
+                    break
+    return o
+
+
+def frames_from_pictures(folder):
+    """Frames 1-8 from the pictures: (double, left, right), as frames()."""
+    import os
+    out = []
+    for u in range(1, STEPS // 2 + 1):
+        width = WIDTHS[u]
+        half = width > 124
+        f = framed(from_picture(os.path.join(folder, f"view_{u}.png"), width, half))
+        out.append((half, [int(v) for v in f[:, :64].reshape(-1)], [int(v) for v in f[:, 64:].reshape(-1)]))
+    return out
