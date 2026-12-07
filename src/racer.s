@@ -60,6 +60,7 @@
 ;                   traffic, =3: on the grass among the roadside objects)
 ;   RACER_HITS      exit code: the collisions in 600 steps
 ;   RACER_SPIN      a spin every 150 frames, each the other way
+;   RACER_MENU      the menu by a script: down, right (stage 2), up, fire
 ;   RACER_POS=n     the run starts at block n of the lap's 256
 ;   RACER_TURBO=n   with RACER_EH=1, turbo's road at 1 MHz: the game stops
 ;                   at step n (t_frz) and the road IRQs write every third
@@ -80,11 +81,11 @@ NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FE
 HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
-.if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITSX)
-LD_IN        = $4800                ; (a test build is longer; it gets its
+.if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU)
+LD_IN        = $4A80                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
-LD_IN        = $4700                ; the loader's buffer, above this program
+LD_IN        = $4A00                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
 .include "demo.inc"
@@ -131,11 +132,12 @@ CHARS   = $C000                 ; screen codes $00-$3F from the character ROM
 ; --- sprite entries -------------------------------------------------------------
 NTEXT   = 7                     ; text 0-6
 S_MSG   = 4                     ; and 5: the message, double width
-S_CAR   = 7                     ; and 8: the player's car
-S_OBJ   = 9                     ; objects, nearest first
+S_PANEL = 7                     ; 7-12: the menu's panel (behind the text)
+S_CAR   = 13                    ; and 14: the player's car
+S_OBJ   = 15                    ; objects, nearest first
 NOBJ    = 16
 NRIV    = 5                     ; objects 0-4 are the rival cars
-NSPR    = S_OBJ + NOBJ          ; 25
+NSPR    = S_OBJ + NOBJ          ; 31
 
 G_PLAYER = %0001
 G_CAR    = %0010
@@ -462,6 +464,7 @@ main:
         sta SPRTAB1,x
         dex
         bpl :-
+        jsr menu_init                   ; the panel's entries (off), the music's volume
         lda #VICX_S_8BIT | VICX_S_DOUBLE        ; the message: double width
         sta SPRTAB0 + S_MSG * 8 + VICX_S_ATTR
         sta SPRTAB0 + (S_MSG + 1) * 8 + VICX_S_ATTR
@@ -867,16 +870,23 @@ turbo_on:
         cmp #$FF
         beq @d030
         and #$0F
-        bne @done                       ; a speed set already
+        bne :+                          ; a speed set already
         lda $D031
         ora #$0F
         sta $D031
-        rts
+:       lda $D031
+        sta tspeed
+        lda #1
+        bne @set
 @d030:  lda $D030
         cmp #$FF
         beq @done
         lda #1
         sta $D030
+        lda #2
+@set:   sta tmode                       ; 1: $D031, 2: $D030 (the menu's TURBO)
+        lda #1
+        sta turbo
 @done:  rts
 
 
@@ -1262,11 +1272,21 @@ music:  lda VICX_DMA_CMD                ; a DMA of the main program's first
         sta VICX_DMA_CMD
 :       lda VICX_DMA_CMD                ; (done already: the CPU was held)
         bmi :-
-        ldy #24
+        ldy #23
 :       lda mbuf,y
         sta $D400,y
         dey
         bpl :-
+        lda mbuf + 24                   ; the volume, scaled by the menu's
+        and #$F0
+        sta mtmp
+        lda mbuf + 24
+        and #$0F
+        ora volx16
+        tay
+        lda vtab,y
+        ora mtmp
+        sta $D418
         inc mf
         bne :+
         inc mf + 1
@@ -3240,14 +3260,20 @@ new_demo:
         lda #ST_DEMO
         sta state
         jsr reset_run
-        lda #<msg_fire
-        ldx #>msg_fire
+        lda #$FF                        ; (a stick held from before: not new)
+        sta mprev
+        lda #1
+        jsr layout
+        lda #<msg_title
+        ldx #>msg_title
         jmp message
 
 new_game:
         lda #ST_PLAY
         sta state
         jsr reset_run
+        lda #0
+        jsr layout
         lda #27                         ; (a stage: about 21 s at the top)
         sta tsec
         lda #<msg_go
@@ -3291,7 +3317,11 @@ reset_run:
         sta tlane
         lda #0
         sta scen_si
-        XRAM_TO_VRAM PAL, VICX_PALETTE + 16 * 4, 96 * 4
+        lda sstage                      ; the stage chosen in the menu: its
+        beq :+                          ; quarter of the lap, its colours
+        sta pos2
+        sta stage
+:       jsr pal_stage
         ldx #NOBJ - 1
 :       lda #0
         sta o_act,x
@@ -3372,9 +3402,9 @@ rival:  lda #0
 ; A new lap quarter: CHECKPOINT, time, and the next stage's colours.
 checkpoint:
         sta stage
-        lda state
-        cmp #ST_PLAY
-        bne :+
+        lda state                       ; (in a game: more time, CHECKPOINT;
+        cmp #ST_PLAY                    ; the demo keeps its title)
+        bne @fade
         lda tsec
         clc
         adc #16
@@ -3385,7 +3415,7 @@ checkpoint:
         lda #<msg_check
         ldx #>msg_check
         jsr message
-        lda #16                         ; fade from the last stage's colours
+@fade:  lda #16                         ; fade from the last stage's colours
         sta fade_t
         lda stage
         sec
@@ -3504,19 +3534,13 @@ state_run:
         bcc @msg
         jsr new_demo
         jmp @msg
-@demo:  lda stk                         ; fire: a game
-        and #JOY_FIRE
-        beq :+
-        lda fire_prev
-        bne :+
-        jsr new_game
-        jmp @msg
-:       jsr pilot
-        lda msg_t                       ; PRESS FIRE again and again
+@demo:  jsr menu_run                    ; the menu (fire on START: a game)
+        lda state
+        cmp #ST_DEMO
         bne @msg
-        lda #<msg_fire
-        ldx #>msg_fire
-        jsr message
+        lda #100                        ; the title stays
+        sta msg_t
+        jsr pilot
 @msg:   lda stk
         and #JOY_FIRE
         sta fire_prev
@@ -3538,7 +3562,7 @@ state_run:
         sta (spt),y
         ldy #(S_MSG + 1) * 8 + VICX_S_YH
         sta (spt),y
-        rts
+        jmp panel_vis
 
 ; The autopilot (the demo; RACER_PLAY): full speed, and into the lane with
 ; the most room ahead.
@@ -3644,6 +3668,17 @@ sticks:
         and #$1F
 .endif
         sta stk
+.ifdef RACER_MENU
+        inc dbg_n                       ; test: the menu by a script
+        ldx #3
+@mt:    lda dbg_n
+        cmp mtest_t,x
+        bne :+
+        lda mtest_s,x
+        sta stk
+:       dex
+        bpl @mt
+.endif
         lda #$FF
         sta $DC02
         lda #$FD                        ; column 1: W (bit 1) A (2) S (5)
@@ -4542,7 +4577,13 @@ car_sprite:
         ; 0-15, 22.5 degrees each; 0 the drawn car, 1-8 frames copied
         ; into P_CARL/P_CARR as this step's table is sent, 9-15 frames
         ; 7-1 mirrored)
-        lda crash
+        lda state                       ; behind the menu: its panel in the
+        cmp #ST_DEMO                    ; turning pictures' slots, the car
+        bne @game                       ; straight
+        jsr menu_car
+        ldx #0
+        jmp @pic
+@game:  lda crash
         beq @nocr
         tay
         lda spin_k,y
@@ -4620,17 +4661,272 @@ car_sprite:
 ; $3FFF, out of the program.)
 .segment "HICODE"
 
+; --- the menu -------------------------------------------------------------------
+; Behind the demo, on a framed panel: START, STAGE n, TURBO (or 1 MHZ;
+; MANUAL where the Ultimate's turbo registers are off), MUSIC n.  Either
+; way on the stick moves the cursor; fire on START starts a game; on the
+; others left, right and fire change it.  The title is the message; the
+; lines are text sprites 0, 1, 3 and 6, moved there (layout); the panel is
+; entries S_PANEL-S_PANEL+5, two patterns (racer_panel.bin) and their
+; mirror images, copied into the turning pictures' slots while it shows.
+
+menu_run:
+        lda mprev                       ; what is new this step
+        eor #$FF
+        and stk
+        sta t0
+        lda stk
+        sta mprev
+        lda t0
+        and #JOY_UP
+        beq :+
+        lda msel
+        beq :+
+        dec msel
+:       lda t0
+        and #JOY_DOWN
+        beq :+
+        lda msel
+        cmp #3
+        bcs :+
+        inc msel
+:       ldx msel
+        beq @start
+        dex
+        beq @stage
+        dex
+        beq @turbo
+        lda t0                          ; MUSIC 0-9
+        and #JOY_LEFT
+        beq :+
+        lda volume
+        beq @rts
+        dec volume
+        jmp vol_set
+:       lda t0
+        and #JOY_RIGHT | JOY_FIRE
+        beq @rts
+        ldx volume
+        inx
+        cpx #10
+        bcc :+
+        lda t0                          ; (right stops at 9, fire goes round)
+        and #JOY_FIRE
+        beq @rts
+        ldx #0
+:       stx volume
+        jmp vol_set
+@start: lda t0
+        and #JOY_FIRE
+        beq @rts
+        jmp new_game
+@stage: lda t0                          ; STAGE 1-4: the demo goes there
+        and #JOY_LEFT
+        beq :+
+        lda sstage
+        beq @rts
+        dec sstage
+        jmp new_demo
+:       lda t0
+        and #JOY_RIGHT | JOY_FIRE
+        beq @rts
+        lda sstage
+        clc
+        adc #1
+        and #3
+        sta sstage
+        jmp new_demo
+@turbo: lda tmode                       ; TURBO / 1 MHZ
+        beq @rts
+        lda t0
+        and #JOY_LEFT | JOY_RIGHT | JOY_FIRE
+        beq @rts
+        lda turbo
+        eor #1
+        sta turbo
+        jmp turbo_set
+@rts:   rts
+
+; The CPU's speed by `turbo': the speed turbo_on found or set, or 1 MHz.
+turbo_set:
+        lda tmode
+        cmp #2
+        beq @d030
+        lda tspeed
+        ldx turbo
+        bne :+
+        and #$F0                        ; speed 0: 1 MHz (the badline bit kept)
+:       sta $D031
+        rts
+@d030:  lda turbo
+        sta $D030
+        rts
+
+vol_set:
+        lda volume
+        asl
+        asl
+        asl
+        asl
+        sta volx16
+        rts
+
+; The menu's four lines into the text (sprites 0, 1, 3, 6), the cursor
+; before the one chosen.
+menu_text:
+        ldx #3
+@line:  ldy mt_at,x
+        lda #$20
+        cpx msel
+        bne :+
+        lda #$3E                        ; >
+:       sta HUDTXT,y
+        dex
+        bpl @line
+        ldx #6
+:       lda txt_start,x
+        sta HUDTXT + 1,x
+        lda txt_mstage,x
+        sta HUDTXT + 9,x
+        lda txt_music,x
+        sta HUDTXT + 49,x
+        dex
+        bpl :-
+        lda sstage
+        clc
+        adc #$31
+        sta HUDTXT + 15
+        lda volume
+        ora #$30
+        sta HUDTXT + 55
+        lda #0                          ; TURBO, 1 MHZ or MANUAL
+        ldx tmode
+        beq :+
+        lda #7
+        ldx turbo
+        bne :+
+        lda #14
+:       tax
+        ldy #0
+:       lda txt_turbo,x
+        sta HUDTXT + 25,y
+        inx
+        iny
+        cpy #7
+        bne :-
+        rts
+
+; The text sprites where the game (A = 0) or the menu (1) has them, in both
+; sprite tables.
+layout: pha
+        ldx #6                          ; (the text redrawn quickly)
+        stx hfast
+        ldx #NTEXT * 8 - 1              ; the lines moved start blank (not
+:       cpx #3 * 8                      ; the frame rate's, text 2)
+        bcs :+
+        cpx #2 * 8
+        bcs :++
+:       lda #$20
+        sta HUDTXT,x
+:       dex
+        bpl :---
+        pla
+        asl
+        asl
+        sta t1                          ; 0 or 4: the game's or the menu's
+        lda #3
+        sta t2
+@sp:    ldx t2
+        ldy lay_e,x                     ; the entry's offset in a table
+        txa
+        clc
+        adc t1
+        tax
+        lda lay_x,x
+        sta SPRTAB0 + VICX_S_XL,y
+        sta SPRTAB1 + VICX_S_XL,y
+        lda lay_xh,x
+        sta SPRTAB0 + VICX_S_XH,y
+        sta SPRTAB1 + VICX_S_XH,y
+        lda lay_y,x
+        sta SPRTAB0 + VICX_S_YL,y
+        sta SPRTAB1 + VICX_S_YL,y
+        dec t2
+        bpl @sp
+        rts
+
+; The panel's entries into both tables (off), and the music at full volume.
+menu_init:
+        ldx #6 * 8 - 1
+:       lda panel_tab,x
+        sta SPRTAB0 + S_PANEL * 8,x
+        sta SPRTAB1 + S_PANEL * 8,x
+        dex
+        bpl :-
+        lda #9
+        sta volume
+        jmp vol_set
+
+; Behind the menu: the panel's patterns into the turning pictures' slots
+; (with this step's table).
+menu_car:
+        lda spin_ld
+        cmp #10
+        beq :+
+        lda #10
+        sta spin_ld
+        sta spin_req
+:       rts
+
+; The panel on in this step's table while the menu shows (and its patterns
+; are there), else off.
+panel_vis:
+        lda #0
+        ldx state
+        cpx #ST_DEMO
+        bne :+
+        ldx spin_ld
+        cpx #10
+        bne :+
+        lda #VICX_S_ON
+:       ldx #5
+        ldy #S_PANEL * 8 + VICX_S_YH
+:       sta (spt),y
+        pha
+        tya
+        clc
+        adc #8
+        tay
+        pla
+        dex
+        bpl :-
+        rts
+
+; The stage's colours (sstage), from PAL.
+pal_stage:
+        XRAM_TO_VRAM PAL, VICX_PALETTE + 16 * 4, 96 * 4
+        ldx sstage
+        beq pal_r
+        VICX_P0_SET VICX_DMADESC + 2, VICX_STEP_1       ; descriptor 0's source
+        lda pal_sl,x
+        sta VICX_P0_DATA
+        lda pal_sm,x
+        sta VICX_P0_DATA
+        lda pal_sh,x
+        sta VICX_P0_DATA
+        lda #0
+        jsr dma_go
+        DMA_WAIT
+pal_r:  rts
+
+
 ; The text this step (time, stage, speed, score), then at most ten
 ; changed characters blitted.
 hud:    lda state                       ; TIME nn, or the demo's title
         cmp #ST_DEMO
         bne @time
-        ldy #7
-:       lda txt_title,y
-        sta HUDTXT,y
-        dey
-        bpl :-
-        jmp @stage
+        jsr menu_text                   ; the menu's lines
+        jmp @chars
 @time:  lda tsec
         jsr two
         stx HUDTXT + 5
@@ -4705,12 +5001,16 @@ hud:    lda state                       ; TIME nn, or the demo's title
         sta HUDTXT + 48,y
         dey
         bpl :-
-        ; score: the blocks driven, five digits
+        ; score: the blocks driven from the stage started at, five digits
+        lda pos2
+        sec
+        sbc sstage
+        sta t2
         lda pos1
         lsr
         lsr
         sta t0
-        lda pos2
+        lda t2
         asl
         asl
         asl
@@ -4719,7 +5019,7 @@ hud:    lda state                       ; TIME nn, or the demo's title
         asl
         ora t0
         sta t0
-        lda pos2
+        lda t2
         lsr
         lsr
         sta t1
@@ -4752,11 +5052,17 @@ hud:    lda state                       ; TIME nn, or the demo's title
         lda t0
         ora #$30
         sta HUDTXT + 55
-@chars: ; changed characters: 16 places a step, at most four blits
-        lda #4
-        sta t3
-        ldx hp
+@chars: ; changed characters: 16 places a step, at most four blits (all
+        ; places and 16 blits for a few steps after the layout changed)
         ldy #16
+        lda #4
+        ldx hfast
+        beq :+
+        dec hfast
+        ldy #NTEXT * 8
+        lda #16
+:       sta t3
+        ldx hp
 @ch:    lda HUDTXT,x
         cmp HUDSHN,x
         beq :+
@@ -4907,11 +5213,11 @@ spin_k:  .byte 0, 0, 0, 0, 0, 0, 0, 15, 15, 15, 15, 14, 14, 14, 13, 13, 13, 12, 
 spin_sm: .repeat 8, I
          .byte >(SPIN + I * 4096)
          .endrepeat
-         .byte >(CAR + 2048)
+         .byte >(CAR + 2048), >PANEL
 spin_sh: .repeat 8, I
          .byte ^(SPIN + I * 4096)
          .endrepeat
-         .byte ^(CAR + 2048)
+         .byte ^(CAR + 2048), ^PANEL
 .assert <OBJ_V = 0 .and >OBJ_V = 0, error, "object slots: OBJ_V on a 64 KB boundary"
 .assert >P_CAR0 = >P_CARR, error, "the car's patterns cross a page of pattern numbers"
 
@@ -4944,7 +5250,47 @@ txt_stage: SCR "STAGE "
 txt_title: SCR "  RACER "
 txt_kmh:   SCR " KMH"
 txt_sc:    SCR "SC  "
-msg_fire:  SCR "   PRESS FIRE   "
+msg_title: SCR "     RACER      "
+txt_start:  SCR "START  "
+txt_mstage: SCR "STAGE  "
+txt_music:  SCR "MUSIC  "
+txt_turbo:  SCR "MANUAL TURBO  1 MHZ  "
+pal_sl:     .byte <PAL, <(PAL + 960), <(PAL + 2 * 960), <(PAL + 3 * 960)
+pal_sm:     .byte >PAL, >(PAL + 960), >(PAL + 2 * 960), >(PAL + 3 * 960)
+pal_sh:     .byte ^PAL, ^(PAL + 960), ^(PAL + 2 * 960), ^(PAL + 3 * 960)
+.ifdef RACER_MENU
+mtest_t:    .byte 100, 130, 160, 190
+mtest_s:    .byte JOY_DOWN, JOY_RIGHT, JOY_UP, JOY_FIRE
+.endif
+mt_at:      .byte 0, 8, 24, 48          ; where each menu line starts in HUDTXT
+; the four text sprites the menu moves (0, 1, 3, 6): game, then menu
+lay_e:      .byte 0 * 8, 1 * 8, 3 * 8, 6 * 8
+lay_x:      .byte <8, <160, <8, <312,           <160, <160, <160, <160
+lay_xh:     .byte (>8) | VICX_SW_64 | VICX_SH_8, (>160) | VICX_SW_64 | VICX_SH_8
+            .byte (>8) | VICX_SW_64 | VICX_SH_8, (>312) | VICX_SW_64 | VICX_SH_8
+            .byte VICX_SW_64 | VICX_SH_8, VICX_SW_64 | VICX_SH_8, VICX_SW_64 | VICX_SH_8, VICX_SW_64 | VICX_SH_8
+lay_y:      .byte 6, 6, 22, 22,                 102, 118, 134, 150
+; the music's volume: vtab[volume * 16 + n] = n * volume / 9
+vtab:
+  .repeat 10, V
+    .repeat 16, N
+      .byte (N * V + 4) / 9
+    .endrepeat
+  .endrepeat
+; the panel, 192x128 at (96, 58): corner, edge, corner mirrored; the same
+; upside down (bank 7, 4-bit, hits nothing, off)
+.macro PANEL_SP xx, yy, pat, fl
+        .byte <(xx), (>(xx) & 3) | VICX_SW_64 | VICX_SH_64 | (fl), yy, 0
+        .word pat
+        .byte 7, 0
+.endmacro
+panel_tab:
+        PANEL_SP 96, 58, P_CARL, 0
+        PANEL_SP 160, 58, P_CARR, 0
+        PANEL_SP 224, 58, P_CARL, VICX_S_FLIPX
+        PANEL_SP 96, 122, P_CARL, VICX_S_FLIPY
+        PANEL_SP 160, 122, P_CARR, VICX_S_FLIPY
+        PANEL_SP 224, 122, P_CARL, VICX_S_FLIPX | VICX_S_FLIPY
 msg_go:    SCR "    GO  GO  GO  "
 msg_check: SCR "   CHECKPOINT   "
 msg_over:  SCR "    TIME  UP    "
@@ -5018,6 +5364,16 @@ spin_ld:    .res 1              ; the spin's frame in P_CARL/P_CARR (0: the turn
 spin_req:   .res 1              ; a copy for the IRQ to start: 1-8 a frame, 9 the turning pictures
 spin_dir:   .res 1              ; 1: the spin the other way
 dma_d:      .res 1              ; dma_go's descriptor
+msel:       .res 1              ; the menu's line, 0-3
+mprev:      .res 1              ; the stick last step (the menu)
+sstage:     .res 1              ; the stage a game starts at, 0-3
+volume:     .res 1              ; the music's volume, 0-9
+volx16:     .res 1              ; volume * 16
+mtmp:       .res 1              ; (music, IRQ)
+tmode:      .res 1              ; turbo: 0 none, 1 $D031, 2 $D030
+tspeed:     .res 1              ; $D031 for turbo on
+turbo:      .res 1              ; 1: on
+hfast:      .res 1              ; steps of quick text redrawing left
 hits:       .res 1              ; (for the tests)
 hit_t:      .res 1              ; no hits for a while after one
 stk:        .res 1
@@ -5069,7 +5425,7 @@ o_grp:      .res NOBJ
 o_hits:     .res NOBJ
 o_vis:      .res NOBJ           ; shown last step
 o_rr:       .res NOBJ           ; its depth row then
-.if .defined(RACER_HITS) || .defined(RACER_SPIN)
+.if .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU)
 dbg_n:      .res 2
 .endif
 .ifdef RACER_TURBO

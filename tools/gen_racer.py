@@ -34,6 +34,9 @@ a PNG of each picture to look at.
   racer_spin.bin      the player's car turned for its spin: frames 1-8
                       (22.5 degrees each), a left and a right 64x64 4-bit
                       pattern each, from demos/art/racer_spin (racer_spin.py)
+  racer_panel.bin     the menu's panel, 192x128 in the car's bank: its top
+                      left corner and the piece right of it, 64x64 4-bit
+                      each (the rest is those mirrored)
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
 """
@@ -823,6 +826,39 @@ def car_halves(turn):
     return left, right
 
 
+def panel():
+    """The menu's panel, 192 x 128, rounded corners: an outline, a teal
+    frame with a light line along it, a dark line inside, a dark teal
+    ground.  Symmetric, so its corner and its top edge, mirrored, make it."""
+    w, h, rad = 192, 128, 9
+    img = [[0] * w for _ in range(h)]
+    for y in range(h):
+        for x in range(w):
+            cx = min(x, w - 1 - x) + 0.5
+            cy = min(y, h - 1 - y) + 0.5
+            if cx < rad and cy < rad:
+                d = rad - math.hypot(rad - cx, rad - cy)     # depth in from the edge
+            else:
+                d = min(cx, cy)
+            if d < 0:
+                continue
+            if d < 1:
+                img[y][x] = O
+            elif d < 3:
+                img[y][x] = B3
+            elif d < 4:
+                img[y][x] = B4
+            elif d < 6:
+                img[y][x] = B2
+            elif d < 7:
+                img[y][x] = O
+            else:
+                img[y][x] = B0
+    corner = [v for row in img[:64] for v in row[:64]]
+    edge = [v for row in img[:64] for v in row[64:128]]
+    return img, corner, edge
+
+
 def spin_frames(out):
     """Write racer_spin.bin from the spin's pictures (demos/art/racer_spin,
     racer_spin.py) and return each frame's double-width flag."""
@@ -947,6 +983,9 @@ def main():
     for half in (l0, l1, r1):
         car += pack4(half, 7)
     open(os.path.join(out, "racer_car.bin"), "wb").write(car)
+    pimg, corner, edge = panel()
+    open(os.path.join(out, "racer_panel.bin"), "wb").write(pack4(corner, 7) + pack4(edge, 7))
+    save_png(os.path.join(out, "racer_panel.png"), [[(112 + v if v else 0) for v in row] for row in pimg], rgb)
     cimg = [[(112 + v if v else 0) for v in (l1[y * 64:(y + 1) * 64] + r1[y * 64:(y + 1) * 64])] +
             [0] * 8 + [(112 + v if v else 0) for v in (l0[y * 64:(y + 1) * 64] + l0[y * 64:(y + 1) * 64][::-1])]
             for y in range(64)]
