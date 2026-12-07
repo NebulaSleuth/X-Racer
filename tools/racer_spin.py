@@ -241,8 +241,11 @@ def frames():
 # with the solid above as the pose guide): on a magenta ground, at any
 # size.  Each is cut out, scaled to its width on screen (pixels), snapped
 # to the car bank's colours and outlined.
-WIDTHS = {1: 156, 2: 196, 3: 206, 4: 190, 5: 206, 6: 196, 7: 155, 8: 99}
+WIDTHS = {1: 118, 2: 124, 3: 124, 4: 124, 5: 124, 6: 124, 7: 116, 8: 102}
 MAXH = 56                       # rows at most, above the bottom one
+# when a cell's colour is picked, these count extra, so small lights and
+# the outline are not lost among the paint
+BOOST = {O: 1.6, RED: 4.0, REDL: 4.0, AMB: 3.0, WHT: 2.5, GLL: 1.5, CHR: 2.0}
 
 
 def bank_rgb():
@@ -251,29 +254,41 @@ def bank_rgb():
 
 
 def from_picture(path, width, half):
-    """Bank indices, (h, w) with w = width (or width / 2 with `half'),
-    the car's pixels drawn where most of a cell is car."""
+    """Bank indices, (h, w) with w = width (or width / 2 with `half'): each
+    of the picture's pixels snapped to the bank's colours first, then each
+    cell takes its most common colour (BOOST weighting), with no blending,
+    where most of the cell is car."""
     from PIL import Image
     im = np.asarray(Image.open(path).convert("RGB")).astype(float)
     r, g, b = im[..., 0], im[..., 1], im[..., 2]
     car = ~((r > 140) & (b > 140) & (g < 120) & (r - g > 70) & (b - g > 70))
     ys, xs = np.nonzero(car)
     y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
-    im, car = im[y0:y1, x0:x1], car[y0:y1, x0:x1].astype(float)
-    h = round(width * (y1 - y0) / (x1 - x0))
+    im, car = im[y0:y1, x0:x1], car[y0:y1, x0:x1]
+    H, W = car.shape
+    h = round(width * H / W)
     if h > MAXH:
         width, h = round(width * MAXH / h), MAXH
     w = (width + 1) // 2 if half else width
-
-    def shrink(a):
-        return np.asarray(Image.fromarray(a.astype(np.float32)).resize((w, h), Image.BOX))
-    cov = shrink(car)
-    rgb = np.stack([shrink(im[..., k] * car) for k in range(3)], -1) / np.maximum(cov, 1e-6)[..., None]
     pal = np.array(bank_rgb(), float)
     wgt = np.array([2.0, 4.0, 3.0])
-    d = (((rgb[:, :, None, :] - pal[None, None, :, :]) ** 2) * wgt).sum(-1)
-    out = d.argmin(-1) + 1
-    out[cov < 0.5] = 0
+    idx = np.empty((H, W), int)
+    for y in range(H):                          # (row by row: memory)
+        d = (((im[y, :, None, :] - pal[None, :, :]) ** 2) * wgt).sum(-1)
+        idx[y] = d.argmin(-1) + 1
+    boost = np.ones(16)
+    for k, v in BOOST.items():
+        boost[k] = v
+    ye = np.linspace(0, H, h + 1).round().astype(int)
+    xe = np.linspace(0, W, w + 1).round().astype(int)
+    out = np.zeros((h, w), int)
+    for cy in range(h):
+        for cx in range(w):
+            cm = car[ye[cy]:ye[cy + 1], xe[cx]:xe[cx + 1]]
+            if cm.mean() < 0.5:
+                continue
+            cnt = np.bincount(idx[ye[cy]:ye[cy + 1], xe[cx]:xe[cx + 1]][cm], minlength=16) * boost
+            out[cy, cx] = int(cnt.argmax())
     return out
 
 
@@ -303,7 +318,7 @@ def frames_from_pictures(folder):
     out = []
     for u in range(1, STEPS // 2 + 1):
         width = WIDTHS[u]
-        half = width > 124
+        half = width > 124           # (none now: all crisp, at full width)
         f = framed(from_picture(os.path.join(folder, f"view_{u}.png"), width, half))
         out.append((half, [int(v) for v in f[:, :64].reshape(-1)], [int(v) for v in f[:, 64:].reshape(-1)]))
     return out
