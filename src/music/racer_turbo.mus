@@ -1,0 +1,37 @@
+; racer_turbo.mus - the racer's song: Turbo: E minor, fast and hard.  Tempo 4.
+; 16 bars: Em C D B Em C D Em C D Bm Em C D B Em.
+tempo 4
+
+pattern bbM { @bass o2 b8 b8 b8 b8 b8 b8 o3 b8 o2 b8 }
+pattern dbM { @kick_big o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick_big o4 c8 @kick_big o4 c8 @snare o5 c8 @crash o6 a8 }
+pattern bbm { @bass o2 b8 b8 b8 b8 b8 b8 o3 b8 o2 b8 }
+pattern dbm { @kick_big o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick_big o4 c8 @kick_big o4 c8 @snare o5 c8 @crash o6 a8 }
+pattern bcM { @bass o2 c8 c8 c8 c8 c8 c8 o3 c8 o2 c8 }
+pattern dcM { @kick_big o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick_big o4 c8 @kick_big o4 c8 @snare o5 c8 @crash o6 a8 }
+pattern bdM { @bass o2 d8 d8 d8 d8 d8 d8 o3 d8 o2 d8 }
+pattern ddM { @kick_big o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick_big o4 c8 @kick_big o4 c8 @snare o5 c8 @crash o6 a8 }
+pattern bem { @bass o2 e8 e8 e8 e8 e8 e8 o3 e8 o2 e8 }
+pattern dem { @kick_big o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick_big o4 c8 @kick_big o4 c8 @snare o5 c8 @crash o6 a8 }
+pattern fill { @kick_big o4 c8 @snare o5 c16 c16 c8 c16 c16 @tom_big o4 c8 @tom_big o3 a8 @tom_big o3 f8 @crash o6 a8 }
+
+v1 {
+  @lead_saw
+  o5 b8 b8 o6 e8 b8 a8 g8 f+8 e8
+  o6 g4 e4 c4 e4
+  o6 f+8 f+8 a8 f+8 d8 f+8 a4
+  o6 d+4 f+4 b2
+  o5 b8 b8 o6 e8 b8 a8 g8 f+8 e8
+  o6 g8 a8 g8 e8 c4 e4
+  o6 d8 e8 f+8 a8 g8 f+8 e8 d8
+  o6 e2. r4
+  o6 c8 e8 g8 o7 c8 o6 b4 g4
+  o6 a8 f+8 d8 f+8 a4 o7 d4
+  o6 b4. a8 f+4 d4
+  o6 e4 g4 b2
+  o6 g8 e8 c8 e8 g4 o7 c4
+  o6 a8 b8 a8 f+8 d4 a4
+  o6 b4 a4 g4 f+4
+  o6 e2. r4
+}
+v2 { $bem $bcM $bdM $bbM $bem $bcM $bdM $bem $bcM $bdM $bbm $bem $bcM $bdM $bbM $bem }
+v3 { $dem $dcM $ddM $fill $dem $dcM $ddM $fill $dcM $ddM $dbm $fill $dcM $ddM $dbM $fill }

@@ -1,0 +1,39 @@
+; racer_night.mus - the racer's song: Night: C minor, moody.  Tempo 6.
+; 16 bars: Cm Ab Eb Bb Cm Ab Eb Bb Fm Gm Cm Cm Ab Bb Cm Cm.
+tempo 6
+
+pattern babM { @bass o2 a-8 o3 a-8 o2 a-8 o3 a-8 o2 a-8 o3 a-8 o2 a-8 o3 a-8 }
+pattern dabM { @kick o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick o4 c8 @kick o4 c8 @snare o5 c8 @hat o7 c8 }
+pattern bbbM { @bass o2 b-8 o3 b-8 o2 b-8 o3 b-8 o2 b-8 o3 b-8 o2 b-8 o3 b-8 }
+pattern dbbM { @kick o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick o4 c8 @kick o4 c8 @snare o5 c8 @hat o7 c8 }
+pattern bcm { @bass o2 c8 o3 c8 o2 c8 o3 c8 o2 c8 o3 c8 o2 c8 o3 c8 }
+pattern dcm { @kick o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick o4 c8 @kick o4 c8 @snare o5 c8 @hat o7 c8 }
+pattern bebM { @bass o2 e-8 o3 e-8 o2 e-8 o3 e-8 o2 e-8 o3 e-8 o2 e-8 o3 e-8 }
+pattern debM { @kick o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick o4 c8 @kick o4 c8 @snare o5 c8 @hat o7 c8 }
+pattern bfm { @bass o2 f8 o3 f8 o2 f8 o3 f8 o2 f8 o3 f8 o2 f8 o3 f8 }
+pattern dfm { @kick o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick o4 c8 @kick o4 c8 @snare o5 c8 @hat o7 c8 }
+pattern bgm { @bass o2 g8 o3 g8 o2 g8 o3 g8 o2 g8 o3 g8 o2 g8 o3 g8 }
+pattern dgm { @kick o4 c8 @hat o7 c8 @snare o5 c8 @hat o7 c8 @kick o4 c8 @kick o4 c8 @snare o5 c8 @hat o7 c8 }
+pattern fill { @kick_big o4 c8 @snare o5 c16 c16 c8 c16 c16 @tom_big o4 c8 @tom_big o3 a8 @tom_big o3 f8 @crash o6 a8 }
+
+v1 {
+  @lead_leg
+  o5 g4 o6 c8 d8 e-4 d4
+  o6 c4. o5 b-8 a-2
+  o5 g8 b-8 o6 e-8 g8 f4 e-4
+  o6 d2 o5 b-4 f4
+  o5 g4 o6 c8 d8 e-4 g4
+  o6 a-4. g8 f4 e-4
+  o6 g8 f8 e-8 d8 e-4 o5 b-4
+  o6 d2. r4
+  o6 c4 o5 a-8 f8 a-4 o6 c4
+  o5 b-4 g8 b-8 o6 d4 f4
+  o6 e-4 d8 c8 g4 e-4
+  o6 c2. r4
+  o6 e-8 f8 e-8 c8 a-4 g4
+  o6 f8 g8 f8 d8 o5 b-4 o6 d4
+  o6 e-4 g4 c4 d4
+  o6 c2. r4
+}
+v2 { $bcm $babM $bebM $bbbM $bcm $babM $bebM $bbbM $bfm $bgm $bcm $bcm $babM $bbbM $bcm $bcm }
+v3 { $dcm $dabM $debM $fill $dcm $dabM $debM $fill $dfm $dgm $dcm $fill $dabM $dbbM $dcm $fill }

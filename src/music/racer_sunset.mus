@@ -1,0 +1,39 @@
+; racer_sunset.mus - the racer's song: Sunset: A minor, synth drive.  Tempo 5.
+; 16 bars: Am F C G Am F C E F G Em Am F G Am Am.
+tempo 5
+
+pattern bam { @bass_p o2 a8 o3 a8 o2 a8 o3 a8 o2 a8 o3 a8 o2 a8 o3 a8 }
+pattern dam { @kick_big o4 c8 @arp_min o4 a8 @snare o5 c8 @arp_min o4 a8 @kick_big o4 c8 @arp_min o4 a8 @snare o5 c8 @hat o7 c8 }
+pattern bcM { @bass_p o2 c8 o3 c8 o2 c8 o3 c8 o2 c8 o3 c8 o2 c8 o3 c8 }
+pattern dcM { @kick_big o4 c8 @arp_maj o4 c8 @snare o5 c8 @arp_maj o4 c8 @kick_big o4 c8 @arp_maj o4 c8 @snare o5 c8 @hat o7 c8 }
+pattern beM { @bass_p o2 e8 o3 e8 o2 e8 o3 e8 o2 e8 o3 e8 o2 e8 o3 e8 }
+pattern deM { @kick_big o4 c8 @arp_maj o4 e8 @snare o5 c8 @arp_maj o4 e8 @kick_big o4 c8 @arp_maj o4 e8 @snare o5 c8 @hat o7 c8 }
+pattern bem { @bass_p o2 e8 o3 e8 o2 e8 o3 e8 o2 e8 o3 e8 o2 e8 o3 e8 }
+pattern dem { @kick_big o4 c8 @arp_min o4 e8 @snare o5 c8 @arp_min o4 e8 @kick_big o4 c8 @arp_min o4 e8 @snare o5 c8 @hat o7 c8 }
+pattern bfM { @bass_p o2 f8 o3 f8 o2 f8 o3 f8 o2 f8 o3 f8 o2 f8 o3 f8 }
+pattern dfM { @kick_big o4 c8 @arp_maj o4 f8 @snare o5 c8 @arp_maj o4 f8 @kick_big o4 c8 @arp_maj o4 f8 @snare o5 c8 @hat o7 c8 }
+pattern bgM { @bass_p o2 g8 o3 g8 o2 g8 o3 g8 o2 g8 o3 g8 o2 g8 o3 g8 }
+pattern dgM { @kick_big o4 c8 @arp_maj o4 g8 @snare o5 c8 @arp_maj o4 g8 @kick_big o4 c8 @arp_maj o4 g8 @snare o5 c8 @hat o7 c8 }
+pattern fill { @kick_big o4 c8 @snare o5 c16 c16 c8 c16 c16 @tom_big o4 c8 @tom_big o3 a8 @tom_big o3 f8 @crash o6 a8 }
+
+v1 {
+  @lead_saw
+  o5 e4 a8 b8 o6 c4 o5 b8 a8
+  o5 a4. g8 f4 e4
+  o5 g8 a8 g8 e8 c4 e4
+  o5 d4 g8 a8 b2
+  o5 e4 a8 b8 o6 c4 d8 e8
+  o6 f4. e8 d4 c4
+  o6 e8 d8 c8 o5 g8 o6 c4 e4
+  o5 g+2 b4 e4
+  o6 c4 o5 a8 o6 c8 f4 e4
+  o6 d4 o5 b8 o6 d8 g4 f4
+  o6 e4 d8 c8 o5 b4 g4
+  o5 a2 e4 a4
+  o6 c8 d8 c8 o5 a8 f4 a4
+  o5 b8 o6 c8 d8 e8 d4 o5 b4
+  o6 c2 o5 b4 g+4
+  o5 a2. r4
+}
+v2 { $bam $bfM $bcM $bgM $bam $bfM $bcM $beM $bfM $bgM $bem $bam $bfM $bgM $bam $bam }
+v3 { $dam $dfM $dcM $fill $dam $dfM $dcM $fill $dfM $dgM $dem $fill $dfM $dgM $dam $fill }

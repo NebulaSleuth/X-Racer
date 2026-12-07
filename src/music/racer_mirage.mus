@@ -1,0 +1,35 @@
+; racer_mirage.mus - the racer's song: Mirage: D minor, desert.  Tempo 5.
+; 16 bars: Dm Eb Dm C Dm Eb C Dm Bb C Dm Dm Bb Eb Dm Dm.
+tempo 5
+
+pattern bbbM { @bass_p o2 b-8 b-8 f8 b-8 o3 b-8 o2 b-8 f8 b-8 }
+pattern dbbM { @kick_big o4 c8 @arp_maj o4 b-8 @snare o5 c8 @arp_maj o4 b-8 @kick_big o4 c8 @arp_maj o4 b-8 @snare o5 c8 @hat o7 c8 }
+pattern bcM { @bass_p o2 c8 c8 g8 c8 o3 c8 o2 c8 g8 c8 }
+pattern dcM { @kick_big o4 c8 @arp_maj o4 c8 @snare o5 c8 @arp_maj o4 c8 @kick_big o4 c8 @arp_maj o4 c8 @snare o5 c8 @hat o7 c8 }
+pattern bdm { @bass_p o2 d8 d8 a8 d8 o3 d8 o2 d8 a8 d8 }
+pattern ddm { @kick_big o4 c8 @arp_min o4 d8 @snare o5 c8 @arp_min o4 d8 @kick_big o4 c8 @arp_min o4 d8 @snare o5 c8 @hat o7 c8 }
+pattern bebM { @bass_p o2 e-8 e-8 b-8 e-8 o3 e-8 o2 e-8 b-8 e-8 }
+pattern debM { @kick_big o4 c8 @arp_maj o4 e-8 @snare o5 c8 @arp_maj o4 e-8 @kick_big o4 c8 @arp_maj o4 e-8 @snare o5 c8 @hat o7 c8 }
+pattern fill { @kick_big o4 c8 @snare o5 c16 c16 c8 c16 c16 @tom_big o4 c8 @tom_big o3 a8 @tom_big o3 f8 @crash o6 a8 }
+
+v1 {
+  @lead_f
+  o5 a4 b-8 a8 g8 f8 e8 f8
+  o5 g4 b-4 o6 e-4 d4
+  o6 d4. c8 o5 a2
+  o5 g8 a8 g8 f8 e4 c4
+  o5 d8 f8 a8 o6 d8 c8 o5 b-8 a4
+  o5 b-4. a8 g4 e-4
+  o5 e8 g8 o6 c8 e8 d4 c4
+  o5 a2. r4
+  o6 d4 f8 d8 c4 o5 b-4
+  o6 c4 e8 c8 o5 b-4 g4
+  o5 a8 b-8 a8 f8 d4 f4
+  o5 a2 o6 d2
+  o6 f4 e-8 d8 c4 d4
+  o6 e-4 d8 c8 o5 b-4 g4
+  o5 f8 g8 a8 b-8 a4 e4
+  o5 d2. r4
+}
+v2 { $bdm $bebM $bdm $bcM $bdm $bebM $bcM $bdm $bbbM $bcM $bdm $bdm $bbbM $bebM $bdm $bdm }
+v3 { $ddm $debM $ddm $fill $ddm $debM $dcM $fill $dbbM $dcM $ddm $fill $dbbM $debM $ddm $fill }

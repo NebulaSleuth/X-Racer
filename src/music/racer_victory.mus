@@ -1,0 +1,35 @@
+; racer_victory.mus - the racer's song: Victory: B flat major, anthem.  Tempo 6.
+; 16 bars: Bb F Gm Eb Bb F Eb F Gm Eb Bb F Eb F Bb Bb.
+tempo 6
+
+pattern bbbM { @bass_p o2 b-8 b-8 f8 b-8 o3 b-8 o2 b-8 f8 b-8 }
+pattern dbbM { @kick_big o4 c8 @arp_maj o4 b-8 @snare o5 c8 @arp_maj o4 b-8 @kick_big o4 c8 @arp_maj o4 b-8 @snare o5 c8 @hat o7 c8 }
+pattern bebM { @bass_p o2 e-8 e-8 b-8 e-8 o3 e-8 o2 e-8 b-8 e-8 }
+pattern debM { @kick_big o4 c8 @arp_maj o4 e-8 @snare o5 c8 @arp_maj o4 e-8 @kick_big o4 c8 @arp_maj o4 e-8 @snare o5 c8 @hat o7 c8 }
+pattern bfM { @bass_p o2 f8 f8 c8 f8 o3 f8 o2 f8 c8 f8 }
+pattern dfM { @kick_big o4 c8 @arp_maj o4 f8 @snare o5 c8 @arp_maj o4 f8 @kick_big o4 c8 @arp_maj o4 f8 @snare o5 c8 @hat o7 c8 }
+pattern bgm { @bass_p o2 g8 g8 d8 g8 o3 g8 o2 g8 d8 g8 }
+pattern dgm { @kick_big o4 c8 @arp_min o4 g8 @snare o5 c8 @arp_min o4 g8 @kick_big o4 c8 @arp_min o4 g8 @snare o5 c8 @hat o7 c8 }
+pattern fill { @kick_big o4 c8 @snare o5 c16 c16 c8 c16 c16 @tom_big o4 c8 @tom_big o3 a8 @tom_big o3 f8 @crash o6 a8 }
+
+v1 {
+  @lead
+  o5 f4 b-8 o6 c8 d4 f4
+  o6 c4. o5 a8 f2
+  o5 g8 b-8 o6 d8 g8 f4 d4
+  o6 e-2 o5 b-4 g4
+  o6 b-8 o6 d8 f8 b-8 a4 f4
+  o6 a4. g8 f4 c4
+  o6 e-8 f8 g8 e-8 b-4 g4
+  o6 f2. r4
+  o6 d4 b-8 g8 d4 o5 b-4
+  o5 b-8 o6 c8 e-8 g8 f4 e-4
+  o6 d4 f8 b-8 a4 f4
+  o6 c2 o5 a4 f4
+  o5 g8 b-8 o6 e-8 g8 b-4 g4
+  o6 a8 b-8 o7 c8 o6 a8 f4 c4
+  o6 d4 f4 b-4 a4
+  o6 b-2. r4
+}
+v2 { $bbbM $bfM $bgm $bebM $bbbM $bfM $bebM $bfM $bgm $bebM $bbbM $bfM $bebM $bfM $bbbM $bbbM }
+v3 { $dbbM $dfM $dgm $fill $dbbM $dfM $debM $fill $dgm $debM $dbbM $fill $debM $dfM $dbbM $fill }

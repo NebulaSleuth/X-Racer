@@ -1247,16 +1247,15 @@ music:  lda VICX_DMA_CMD                ; a DMA of the main program's first
         ror mptr
         dex
         bne :-
-        tay                             ; (the high byte)
-        lda mptr
-        clc
-        adc #<MUSIC
+        tay                             ; (the high byte; + the song's start,
+        lda mptr                        ; on an 8 KB page)
         sta VICX_P1_DATA
         lda mptr + 1
-        adc #>MUSIC
+        clc
+        adc sbase_m
         sta VICX_P1_DATA
         tya
-        adc #^MUSIC
+        adc sbase_h
         sta VICX_P1_DATA
         lda #0
         sta VICX_P1_DATA
@@ -1294,7 +1293,7 @@ music:  lda VICX_DMA_CMD                ; a DMA of the main program's first
         bne :+
         inc mf + 1
         lda mf + 1
-        cmp #MUS_PAGES
+        cmp spages
         bne :+
         lda #0
         sta mf + 1
@@ -4665,8 +4664,9 @@ car_sprite:
 .segment "HICODE"
 
 ; --- the menu -------------------------------------------------------------------
-; Behind the demo, on a framed panel: START, STAGE n, TURBO (or 1 MHZ;
-; MANUAL where the Ultimate's turbo registers are off), MUSIC n.  Either
+; Behind the demo, on a framed panel: START, SONG n (1-9, build.py's
+; RACER_SONGS), TURBO (or 1 MHZ; MANUAL where the Ultimate's turbo
+; registers are off), VOL n (0-9).  Either
 ; way on the stick moves the cursor; fire on START starts a game; on the
 ; others left, right and fire change it.  The title is the message; the
 ; lines are text sprites 0, 1, 3 and 6, moved there (layout); the panel is
@@ -4723,22 +4723,23 @@ menu_run:
         and #JOY_FIRE
         beq @rts
         jmp new_game
-@stage: lda t0                          ; STAGE 1-4: the demo goes there
+@stage: lda t0                          ; SONG 1-9, at once
         and #JOY_LEFT
         beq :+
-        lda sstage
+        lda msong
         beq @rts
-        dec sstage
-        jmp new_demo
+        dec msong
+        jmp song_set
 :       lda t0
         and #JOY_RIGHT | JOY_FIRE
         beq @rts
-        lda sstage
-        clc
-        adc #1
-        and #3
-        sta sstage
-        jmp new_demo
+        ldx msong
+        inx
+        cpx #NSONGS
+        bcc :+
+        ldx #0
+:       stx msong
+        jmp song_set
 @turbo: lda tmode                       ; TURBO / 1 MHZ
         beq @rts
         lda t0
@@ -4763,6 +4764,23 @@ turbo_set:
         rts
 @d030:  lda turbo
         sta $D030
+        rts
+
+; Song msong from its start (the music IRQ reads these: held off).
+song_set:
+        ldx msong
+        php
+        sei
+        lda song_m,x
+        sta sbase_m
+        lda song_h,x
+        sta sbase_h
+        lda song_n,x
+        sta spages
+        lda #0
+        sta mf
+        sta mf + 1
+        plp
         rts
 
 vol_set:
@@ -4795,7 +4813,7 @@ menu_text:
         sta HUDTXT + 49,x
         dex
         bpl :-
-        lda sstage
+        lda msong
         clc
         adc #$31
         sta HUDTXT + 15
@@ -4886,6 +4904,7 @@ menu_init:
         sta SPRTAB1 + S_PANEL * 8,x
         dex
         bpl :-
+        jsr song_set                    ; the first song
         lda #9
         sta volume
         jmp vol_set
@@ -5275,8 +5294,8 @@ txt_kmh:   SCR " KMH"
 txt_sc:    SCR "SC  "
 msg_title: SCR "     RACER      "
 txt_start:  SCR "START  "
-txt_mstage: SCR "STAGE  "
-txt_music:  SCR "MUSIC  "
+txt_mstage: SCR "SONG   "
+txt_music:  SCR "VOL    "
 txt_turbo:  SCR "MANUAL TURBO  1 MHZ  "
 pal_sl:     .byte <PAL, <(PAL + 960), <(PAL + 2 * 960), <(PAL + 3 * 960)
 pal_sm:     .byte >PAL, >(PAL + 960), >(PAL + 2 * 960), >(PAL + 3 * 960)
@@ -5402,6 +5421,10 @@ volume:     .res 1              ; the music's volume, 0-9
 volx16:     .res 1              ; volume * 16
 mtmp:       .res 1              ; (music, IRQ)
 tmode:      .res 1              ; turbo: 0 none, 1 $D031, 2 $D030
+msong:      .res 1              ; the song, 0 to NSONGS - 1
+sbase_m:    .res 1              ; its start in XRAM, bits 8-15
+sbase_h:    .res 1              ; and 16-23
+spages:     .res 1              ; its length, 8 KB pages
 tspeed:     .res 1              ; $D031 for turbo on
 turbo:      .res 1              ; 1: on
 hfast:      .res 1              ; steps of quick text redrawing left
