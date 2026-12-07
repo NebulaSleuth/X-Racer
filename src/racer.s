@@ -80,10 +80,10 @@ HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
 .if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS)
-LD_IN        = $4400                ; (a test build is longer; it gets its
+LD_IN        = $4600                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
-LD_IN        = $4200                ; the loader's buffer, above this program
+LD_IN        = $4400                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
 .include "demo.inc"
@@ -221,6 +221,9 @@ zl6     = $58
 kcl     = $59                   ; the plane's depth step
 kch     = $5A
 btv     = $5D                   ; compute: plat15 + B (2)
+crg     = $5F                   ; compute: the region a crest row was set for
+prh     = $60                   ; compute: the last limited entry's row
+pasthid = $61                   ; compute: a hidden region passed
 rblo    = $5B                   ; compute: the region's end, 8.8
 rbhi    = $5C
 nlo     = $34                   ; binary search
@@ -1979,6 +1982,21 @@ compute:
         sta ph
         sta rblo
         sta hid_hi
+        sta pasthid
+        ldy #<@lfar                     ; the limit's path (@lim), and the
+        lda #>@lfar                     ; crest's row (crg: $FF none yet;
+        ldx #$80                        ; with two and three lines, $80 a
+        stx crg                         ; region that never comes up: off)
+        ldx eh
+        dex
+        bne :+
+        dex
+        stx crg
+        ldy #<@lfar1
+        lda #>@lfar1
+:       sty @lim + 1
+        sta @lim + 2
+        ldx #0
         lda #ROW_BOT
         sta rh
         lda #255
@@ -2074,7 +2092,7 @@ compute:
         clc
         jmp @lret
 @lfar:  sec                             ; scroll X - the last entry's
-        lda sxl
+        lda sxl                         ; (two- and three-line entries)
         sbc pvl
         sta t0
         lda sxh
@@ -2083,7 +2101,7 @@ compute:
         bne @lpos
         lda t0
         cmp slim,y
-        bcc @lok
+        bcc @lkt
 @lpos:  clc                             ; more than r to the right
         lda pvl
         adc slim,y
@@ -2091,12 +2109,12 @@ compute:
         lda pvh
         adc #0
         sta sxh
-        jmp @lok
+        jmp @lkt
 @lneg:  cmp #$FF
         bne @lng2
         lda t0
         cmp snlim,y
-        bcs @lok
+        bcs @lkt
 @lng2:  sec                             ; more than r to the left
         lda pvl
         sbc slim,y
@@ -2104,13 +2122,137 @@ compute:
         lda pvh
         sbc #0
         sta sxh
-@lok:   lda sxl
+@lkt:   lda sxl
         sta pvl
         lda sxh
         sta pvh
         cmp #3
-        bcs @clamp
-        bcc @sxl                        ; (always)
+        bcc :+
+        jmp @clamp
+:       jmp @sxl
+@lfar1: ; One-line entries (turbo, time to spare): scroll X at r itself,
+        ; not its whole row, so that a line whose depth slides (the top of
+        ; a crest) slides too: + (plat15 + B + L * (cu(r) - cu(r + 1)))
+        ; * r's fraction (sixteenths).  And the limit is 2 r a line (they
+        ; still touch) up to the first hidden region.
+        lda btv + 1
+        sta t0
+        ldy #0
+        cmp #$80
+        bcc :+
+        dey
+:       sty t1
+        ldy rh
+        lda clev
+        beq @fq1
+        sta t3
+        bpl @fqp
+@fqn:   sec
+        lda t0
+        sbc cud,y
+        sta t0
+        bcs :+
+        dec t1
+:       inc t3
+        bne @fqn
+        beq @fq1
+@fqp:   clc
+        lda t0
+        adc cud,y
+        sta t0
+        bcc :+
+        inc t1
+:       dec t3
+        bne @fqp
+@fq1:   lda rl
+        sta t3
+        lda #0
+        sta mR
+        sta mR + 1
+        ldy #4
+@fqb:   asl mR
+        rol mR + 1
+        asl t3
+        bcc :+
+        clc
+        lda mR
+        adc t0
+        sta mR
+        lda mR + 1
+        adc t1
+        sta mR + 1
+:       dey
+        bne @fqb
+        clc
+        lda mR
+        adc #8
+        sta mR
+        lda mR + 1
+        adc #0
+        ldy #4
+:       cmp #$80
+        ror
+        ror mR
+        dey
+        bne :-
+        sta mR + 1
+        clc
+        lda sxl
+        adc mR
+        sta sxl
+        lda sxh
+        adc mR + 1
+        sta sxh
+        ldy rh
+        lda slim,y
+        sta t2
+        lda pasthid
+        bne @l1
+        lda prh
+        sec
+        sbc rh
+        bmi :+
+        cmp #3
+        bcs @l1
+:       asl t2
+@l1:    lda #0
+        sec
+        sbc t2
+        sta t3
+        lda rh
+        sta prh
+        sec                             ; scroll X - the last entry's
+        lda sxl
+        sbc pvl
+        sta t0
+        lda sxh
+        sbc pvh
+        bmi @l1neg
+        bne @l1pos
+        lda t0
+        cmp t2
+        bcc @l1ok
+@l1pos: clc
+        lda pvl
+        adc t2
+        sta sxl
+        lda pvh
+        adc #0
+        sta sxh
+        jmp @lkt
+@l1neg: cmp #$FF
+        bne @l1ng2
+        lda t0
+        cmp t3
+        bcs @l1ok
+@l1ng2: sec
+        lda pvl
+        sbc t2
+        sta sxl
+        lda pvh
+        sbc #0
+        sta sxh
+@l1ok:  jmp @lkt
 @lowr:  lda rbhi                        ; (@low from @newreg, the entry
         cmp #3                          ; counted already)
         bcs :+
@@ -2150,7 +2292,49 @@ compute:
 @rend:  ldy ri
         bne :+
         jmp @kset
-:       ; The last step went past the region's end by rows of the old
+:       ; A crest: the region ahead is hidden.  The last entry shows the
+        ; crest's own row instead of the one it landed on (anywhere up to
+        ; a step nearer: the plane is nearly edge on there, and that row
+        ; flipped from frame to frame); lin to that whole row.
+        lda crg                         ; (one-line entries only)
+        cmp #$80
+        beq @nocr
+        lda RKH,y
+        cmp #$FF
+        bne @nocr
+        cpy crg
+        beq @nocr
+        txa
+        beq @nocr
+        sty crg
+        dex
+        sec
+        lda rbhi
+        sbc rh
+        sta mB
+        lda #0
+        sta mB + 1
+        lda btv
+        sta mA
+        lda btv + 1
+        sta mA + 1
+        jsr mul16
+        clc
+        lda linf
+        adc mR
+        sta linf
+        lda linl
+        adc mR + 1
+        sta linl
+        lda linh
+        adc mR + 2
+        sta linh
+        lda rblo
+        sta rl
+        lda rbhi
+        sta rh
+        jmp @strc
+@nocr:  ; The last step went past the region's end by rows of the old
         ; size.  Where the new step is under half of that (a rise beyond a
         ; crest or a dip), the rows past the end are scaled down by halves
         ; as the step is, or lines of the far road would come and go as the
@@ -2438,6 +2622,8 @@ compute:
         lda rh
         sbc rbhi
         bcc @hnx                        ; (past it already)
+        ldy #1
+        sty pasthid
         lda rh
         sbc rbhi                        ; (carry set)
         sta mB
@@ -2548,6 +2734,12 @@ compute:
         lda (lp),y
         and #3                          ; (without the stripe bit)
         sta pvh
+        lda @eyl + 2                    ; (and its row)
+        sta lp + 1
+        lda (lp),y
+        clc
+        adc YK,y
+        sta prh
         lda #$4C                        ; JMP
         sta @lim
 @nxt:   lda rbreal                      ; the next stop
