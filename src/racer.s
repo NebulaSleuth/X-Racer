@@ -122,7 +122,7 @@ EYL1    = $A500
 YK      = $A600                 ; each entry's first window line, low byte
 STR     = $A700                 ; stripe: 4 where bit 6 of the index is set
 STR0    = $A800                 ; zeros (no stripes near the horizon)
-.assert <stpar = 0, error, "stpar (tables.inc) is not page aligned"
+.assert stm_1 = stm + 256, error, "stm_1 (tables.inc) does not follow stm"
 SPRTAB0 = $A900                 ; the sprite table, two buffers, sent
 SPRTAB1 = $AB00                 ; each step by the last road IRQ
 CHARS   = $C000                 ; screen codes $00-$3F from the character ROM
@@ -1947,6 +1947,8 @@ compute:
         sta @eyl + 2
         lda #>STR
         sta @strp + 2
+        lda #<STR
+        sta @strp + 1
         lda #$B9                        ; (LDA abs,Y)
         sta @strp
         lda #1
@@ -2364,17 +2366,30 @@ compute:
         ldy stron
         beq @nxt
         cmp stan                        ; bands too thin to move: from here
-        bcs :+                          ; the still pattern, one entry light,
-        ldy #0                          ; one dark (stpar)
-        sty stan
-        ldy #$BD                        ; (LDA abs,X)
-        sty @strp
-        ldy #>stpar
-        sty @strp + 2
+        bcs :+                          ; the still pattern (stm, from this
+        stx t0                          ; entry: two bands of two entries,
+        txa                             ; then one light, one dark by the
+        and #1                          ; entry's parity)
+        clc
+        adc #>stm
+        sta t1
+        lda #<stm
+        sec
+        sbc t0
+        sta @strp + 1
+        lda t1
+        sbc #0
+        sta @strp + 2
+        lda #$BD                        ; (LDA abs,X)
+        sta @strp
+        lda #0
+        sta stan
+        lda rh
 :       cmp #SCUT
         bcs @nxt
         lda #0
         sta stron
+        sta @strp + 1
         lda #>STR0
         sta @strp + 2
         txa                             ; the limit from here: the last
