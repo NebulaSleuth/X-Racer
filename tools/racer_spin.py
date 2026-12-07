@@ -241,7 +241,9 @@ def frames():
 # with the solid above as the pose guide): on a magenta ground, at any
 # size.  Each is cut out, scaled to its width on screen (pixels), snapped
 # to the car bank's colours and outlined.
-WIDTHS = {1: 118, 2: 124, 3: 124, 4: 124, 5: 124, 6: 124, 7: 116, 8: 102}
+# each view's width on screen: the solid's at 77% (one scale, so the car
+# keeps its size and shape as it turns; the long views at double width)
+WIDTHS = {1: 141, 2: 177, 3: 187, 4: 172, 5: 187, 6: 177, 7: 140, 8: 92}
 MAXH = 56                       # rows at most, above the bottom one
 # when a cell's colour is picked, these count extra, so small lights and
 # the outline are not lost among the paint
@@ -318,7 +320,7 @@ def frames_from_pictures(folder):
     out = []
     for u in range(1, STEPS // 2 + 1):
         width = WIDTHS[u]
-        half = width > 124           # (none now: all crisp, at full width)
+        half = width > 124
         f = framed(from_picture(os.path.join(folder, f"view_{u}.png"), width, half))
         out.append((half, [int(v) for v in f[:, :64].reshape(-1)], [int(v) for v in f[:, 64:].reshape(-1)]))
     return out
