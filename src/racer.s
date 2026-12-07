@@ -1232,8 +1232,9 @@ d1_set: ldx #<(VICX_DMADESC + 1 * 32 + VICX_D_FLAGS)
         sta VICX_P1_DATA
         rts
 
-; One frame of the music (racer.mus, rendered by tools/sound/sidplay.py:
-; 32 bytes a frame, 25 of them the SID's registers) into the SID; it loops.
+; One frame of the music (the song msong, rendered by tools/sound/sidplay.py:
+; the SID's 25 registers a frame, stored a register at a time) into the
+; SID; it loops.
 ; The frame comes from XRAM by DMA (descriptor 1) into mbuf: the CPU halts
 ; while it runs, so it is there at the next instruction.  (Not through an
 ; XRAM window: those fail in the Ultimate's turbo.)  Only in a game, and
@@ -1252,28 +1253,17 @@ music:  lda state
         rts
 @wait:  lda VICX_DMA_CMD                ; a DMA of the main program's first
         bmi @wait                       ; (a start while busy is ignored)
-        lda #VICX_DMA_SRC_XRAM | VICX_DMA_DST_C64
+        lda #VICX_DMA_SRC_XRAM | VICX_DMA_DST_C64 | VICX_DMA_2D
         jsr d1_set
-        lda #0                          ; MUSIC + mf * 32: (mf * 256) / 8
-        sta mptr
-        lda mf
-        sta mptr + 1
-        lda mf + 1
-        ldx #3
-:       lsr
-        ror mptr + 1
-        ror mptr
-        dex
-        bne :-
-        tay                             ; (the high byte; + the song's start,
-        lda mptr                        ; on an 8 KB page)
+        clc                             ; the song's start + mf: register 0
+        lda sbase_l                     ; of frame mf (a song is stored a
+        adc mf                          ; register at a time, its n frames
+        sta VICX_P1_DATA                ; each: build.py)
+        lda sbase_m
+        adc mf + 1
         sta VICX_P1_DATA
-        lda mptr + 1
-        clc
-        adc sbase_m
-        sta VICX_P1_DATA
-        tya
-        adc sbase_h
+        lda sbase_h
+        adc #0
         sta VICX_P1_DATA
         lda #0
         sta VICX_P1_DATA
@@ -1284,7 +1274,18 @@ music:  lda state
         lda #0
         sta VICX_P1_DATA
         sta VICX_P1_DATA
-        lda #25                         ; 25 bytes
+        lda #1                          ; 25 rows of a byte, n apart in XRAM
+        sta VICX_P1_DATA                ; (n = spages * 256), 1 apart in mbuf
+        lda #0
+        sta VICX_P1_DATA
+        lda #25
+        sta VICX_P1_DATA
+        lda #0
+        sta VICX_P1_DATA
+        sta VICX_P1_DATA
+        lda spages
+        sta VICX_P1_DATA
+        lda #1
         sta VICX_P1_DATA
         lda #0
         sta VICX_P1_DATA
@@ -4804,6 +4805,8 @@ song_set:
         rts
 :       php
         sei
+        lda song_l,x
+        sta sbase_l
         lda song_m,x
         sta sbase_m
         lda song_h,x
@@ -5874,7 +5877,8 @@ volx16:     .res 1              ; volume * 16
 mtmp:       .res 1              ; (music, IRQ)
 tmode:      .res 1              ; turbo: 0 none, 1 $D031, 2 $D030
 msong:      .res 1              ; the song, 0 to NSONGS - 1; NSONGS: none
-sbase_m:    .res 1              ; its start in XRAM, bits 8-15
+sbase_l:    .res 1              ; its start in XRAM
+sbase_m:    .res 1
 sbase_h:    .res 1              ; and 16-23
 spages:     .res 1              ; its length, 8 KB pages
 tspeed:     .res 1              ; $D031 for turbo on
