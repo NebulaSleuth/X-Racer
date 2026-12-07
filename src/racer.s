@@ -5014,24 +5014,28 @@ xfetch: php
         DMA_WAIT
         rts
 
-; The hint bar's text by the turbo (or how to page through INFORMATION),
-; drawn when it changes.
+; The hint bar: on the INFORMATION pages only (how to turn them), drawn
+; and shown when they open, hidden in the menu.
 hint_upd:
-        lda #3
-        ldx minfo
-        bne @h
-        lda #0                          ; no turbo registers
-        ldx tmode
-        beq @h
-        lda #2                          ; 1 MHz
-        ldx turbo
-        beq @h
-        lda #1                          ; turbo on
-@h:     cmp hshown
+        lda minfo
+        cmp hshown
         bne :+
         rts
 :       sta hshown
-        ; falls into bar_draw
+        tax
+        beq @off
+        lda #0
+        jsr bar_draw
+        lda #VICX_S_ON
+        .byte $2C                       ; (BIT: skips the next)
+@off:   lda #0
+        ldx #3
+:       ldy lay_e,x
+        sta SPRTAB0 + VICX_S_YH,y
+        sta SPRTAB1 + VICX_S_YH,y
+        dex
+        bpl :-
+        rts
 
 ; Hint A (4 lines of 32) from XRAM onto the bar: character (l, c) at
 ; BAR_V + (c / 8) * 1024 + l * 256 + (c & 7) * 4.
@@ -5730,10 +5734,11 @@ pg_m:
   .repeat NPAGES, P
         .byte >(P * INFO_PAGE)
   .endrepeat
-; the hint bar under the panel: four 64x32 pieces at (64, 172) (bank 7)
+; the hint bar under the panel: four 64x32 pieces at (64, 172) (bank 7;
+; off but on the INFORMATION pages)
 bar_spr:
   .repeat 4, K
-        .byte <(64 + 64 * K), ((64 + 64 * K) >> 8) | VICX_SW_64 | VICX_SH_32, 172, VICX_S_ON
+        .byte <(64 + 64 * K), ((64 + 64 * K) >> 8) | VICX_SW_64 | VICX_SH_32, 172, 0
         .word P_BAR + K * 32
         .byte 7, 0
   .endrepeat
