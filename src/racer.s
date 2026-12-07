@@ -153,6 +153,7 @@ ORDER   = (3 << VICX_ORDER_SPR) | (1 << VICX_ORDER_L0) | (2 << VICX_ORDER_L1)
 ROW_BOT  = 160                  ; the depth row at the bottom of the window
 SCUT     = 22                   ; no stripes above this depth row
 NREG     = 16                   ; regions at most
+STVSTEP  = 2                    ; the steering's sideways speed builds by this a frame
 MAXSPD   = 28 * 256             ; speed (km/h / 10), 8.8; the road goes by
                                 ; 2.25 units a frame for each (x25)
 ZNEAR    = 380                  ; closer than this: passed
@@ -2961,6 +2962,8 @@ physics:
         lda crash
         beq @drive
         dec crash
+        lda #0                          ; (no sideways speed after it)
+        sta stv
         lda spdh                        ; spinning: slowing down
         lsr
         lsr
@@ -3046,9 +3049,9 @@ physics:
         sta spdl
         bcs @steer
         dec spdh
-@steer: lda spdh                        ; steering: faster at speed
-        beq @push
-        lsr                             ; speed / 2 - speed / 16 + 1
+@steer: lda spdh                        ; steering: faster at speed,
+        beq @tz                         ; speed / 2 - speed / 16 + 1 a frame
+        lsr
         sta t0
         lsr
         lsr
@@ -3062,21 +3065,47 @@ physics:
         lda joy
         and #JOY_LEFT
         beq :+
+        lda #0
         sec
-        lda platl
         sbc t0
-        sta platl
-        bcs :+
-        dec plath
+        jmp @tg
 :       lda joy
         and #JOY_RIGHT
-        beq @push
+        beq @tz
+        lda t0
+        .byte $2C                       ; (BIT: skips the next)
+@tz:    lda #0
+@tg:    sta t1                          ; the sideways speed stv goes there
+        sec                             ; by STVSTEP a frame (not at once:
+        sbc stv                         ; twitchy)
+        beq @sadd
+        bmi @sdn
+        cmp #STVSTEP
+        bcc @snap
+        lda stv
         clc
-        lda platl
-        adc t0
+        adc #STVSTEP
+        jmp @sst
+@sdn:   cmp #<-STVSTEP
+        bcs @snap
+        lda stv
+        sec
+        sbc #STVSTEP
+        jmp @sst
+@snap:  lda t1
+@sst:   sta stv
+@sadd:  lda stv
+        beq @push
+        ldx #0
+        cmp #$80
+        bcc :+
+        dex
+:       clc
+        adc platl
         sta platl
-        bcc @push
-        inc plath
+        txa
+        adc plath
+        sta plath
 @push:  sec                             ; the curve pushes the car out
         lda platl
         sbc cent
@@ -4846,6 +4875,7 @@ skyv:       .res 2              ; the sky's scroll Y
 blk:        .res 1
 si:         .res 1              ; the car's segment
 cent:       .res 2              ; the curve's push a frame
+stv:        .res 1              ; the sideways speed (steering), signed
 skyx:       .res 3              ; the sky's scroll X, 16.8
 stage:      .res 1
 fade_t:     .res 1
