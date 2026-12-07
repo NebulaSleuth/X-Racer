@@ -59,6 +59,7 @@
 ;   RACER_PLAY      a game at once, driven by the autopilot (=2: into the
 ;                   traffic, =3: on the grass among the roadside objects)
 ;   RACER_HITS      exit code: the collisions in 600 steps
+;   RACER_SPIN      a spin every 150 frames, each the other way
 ;   RACER_POS=n     the run starts at block n of the lap's 256
 ;   RACER_TURBO=n   with RACER_EH=1, turbo's road at 1 MHz: the game stops
 ;                   at step n (t_frz) and the road IRQs write every third
@@ -79,11 +80,11 @@ NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FE
 HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
-.if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS)
-LD_IN        = $4600                ; (a test build is longer; it gets its
+.if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITSX)
+LD_IN        = $4800                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
-LD_IN        = $4400                ; the loader's buffer, above this program
+LD_IN        = $4700                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
 .include "demo.inc"
@@ -1163,9 +1164,45 @@ send:   lda ready
         sta VICX_P1_DATA
         lda #1
         sta VICX_DMA_CMD
-        lda #2
+        lda spin_req                    ; a spin's frame for this table
+        beq :+
+        jsr spin_dma
+:       lda #2
         sta ready
 @no:    rts
+
+; (IRQ) spin_req's 4 KB into P_CARL and P_CARR, by descriptor 1, after the
+; sprite table's copy (done: the CPU was held), so both show from the same
+; frame on.  It runs on while the CPU goes on.  Uses A, X.
+spin_dma:
+:       lda VICX_DMA_CMD                ; (an object's copy may be running)
+        bmi :-
+        lda #VICX_DMA_SRC_XRAM | VICX_DMA_DST_VRAM
+        jsr d1_set
+        ldx spin_req
+        lda #0
+        sta VICX_P1_DATA
+        lda spin_sm - 1,x
+        sta VICX_P1_DATA
+        lda spin_sh - 1,x
+        sta VICX_P1_DATA
+        lda #0
+        sta VICX_P1_DATA
+        sta VICX_P1_DATA
+        lda #>(CAR_V + 2048)
+        sta VICX_P1_DATA
+        lda #^(CAR_V + 2048)
+        sta VICX_P1_DATA
+        lda #0
+        sta VICX_P1_DATA
+        sta VICX_P1_DATA
+        lda #>4096
+        sta VICX_P1_DATA
+        lda #1
+        sta VICX_DMA_CMD
+        lda #0
+        sta spin_req
+        rts
 
 ;(IRQ) Port 1 at descriptor 1's flags (+1), stepping, and A there.
 d1_set: ldx #<(VICX_DMADESC + 1 * 32 + VICX_D_FLAGS)
@@ -2959,6 +2996,20 @@ x25:    sta t0
 ; One frame: speed, steering, the push out of the curve, the place on the
 ; track; the rival cars drive on.
 physics:
+.ifdef RACER_SPIN
+        inc dbg_n                       ; test: a spin every 150 frames,
+        lda dbg_n                       ; each the other way
+        cmp #150
+        bne :+
+        lda #0
+        sta dbg_n
+        lda #50
+        sta crash
+        lda spin_dir
+        eor #1
+        sta spin_dir
+:
+.endif
         lda crash
         beq @drive
         dec crash
@@ -3406,7 +3457,7 @@ fade:   lda fade_t
         lda #VICX_DMA_NONE
         sta VICX_P0_DATA
         lda #0
-        sta VICX_DMA_CMD
+        jsr dma_go
 fade_no:
         rts
 
@@ -3735,7 +3786,12 @@ hit:    inc hits
         adc #3
         sta o_spdh,x
 :       rts
-@scen:  lsr spdh                        ; a quarter of the speed, a spin
+@scen:  lda plath                       ; a spin: the way it turns from
+        asl                             ; the side of the road
+        lda #0
+        rol
+        sta spin_dir
+        lsr spdh                        ; a quarter of the speed, a spin
         ror spdl
         lsr spdh
         ror spdl
@@ -4415,8 +4471,24 @@ load_pat:
         lda os_lh,y
         sta VICX_P0_DATA
         lda #3
+        jmp dma_go
+
+; Start descriptor A when the DMA is free, checked and started with the
+; IRQs held off (an IRQ's copy, as a spin's, could start in between: a
+; start while busy is ignored).  Uses A; keeps X and Y.
+dma_go: sta dma_d
+@w:     php
+        sei
+        lda VICX_DMA_CMD
+        bmi @busy
+        lda dma_d
         sta VICX_DMA_CMD
+        plp
         rts
+@busy:  plp
+:       lda VICX_DMA_CMD
+        bmi :-
+        bpl @w
 
 ; The player's car: entries 7 and 8, the picture for the steering, a
 ; shake on the grass and in a spin.
@@ -4466,19 +4538,56 @@ car_sprite:
         ldy #(S_CAR + 1) * 8 + VICX_S_YL
         sta (spt),y
         inc frame_c
-        ; which picture: the stick (or a spin)
-        ldx #0
+        ; which picture: the stick, or in a spin the car turned (spin_k:
+        ; 0-15, 22.5 degrees each; 0 the drawn car, 1-8 frames copied
+        ; into P_CARL/P_CARR as this step's table is sent, 9-15 frames
+        ; 7-1 mirrored)
         lda crash
+        beq @nocr
+        tay
+        lda spin_k,y
+        ldx spin_dir
         beq :+
-        lsr
-        lsr
-        lsr
-        and #1
+        eor #$FF                        ; the other way: 16 - k
         clc
-        adc #1
+        adc #17
+        and #15
+:       tax
+        beq @pic
+        ldy #3
+        cpx #9
+        bcc :+
+        txa                             ; 9-15: 16 - k, mirrored
+        eor #$FF
+        clc
+        adc #17
         tax
-        bne @pic
-:       lda joy
+        iny
+:       sty t0
+        cpx spin_ld
+        beq :+
+        stx spin_ld
+        stx spin_req
+:       lda spin_dbl,x
+        beq @sp1
+        lda #7 | VICX_S_DOUBLE          ; a long view: 128 pixels a half
+        ldy #S_CAR * 8 + VICX_S_ATTR
+        sta (spt),y
+        ldy #(S_CAR + 1) * 8 + VICX_S_ATTR
+        sta (spt),y
+        lda #<(192 - 128)
+        ldy #S_CAR * 8 + VICX_S_XL
+        sta (spt),y
+@sp1:   ldx t0
+        jmp @pic
+@nocr:  lda spin_ld                     ; after a spin: the turning
+        beq :+                          ; pictures back (copied as this
+        lda #0                          ; step's table is sent)
+        sta spin_ld
+        lda #9
+        sta spin_req
+:       ldx #0
+        lda joy
         and #JOY_LEFT
         beq :+
         ldx #1
@@ -4506,6 +4615,10 @@ car_sprite:
         rts
 
 ; --- text ------------------------------------------------------------------------------
+
+; (From here on above $4000: racer.cfg keeps the VIC-II's idle byte,
+; $3FFF, out of the program.)
+.segment "HICODE"
 
 ; The text this step (time, stage, speed, score), then at most ten
 ; changed characters blitted.
@@ -4724,8 +4837,7 @@ blit_g: pha
         lda #0
         sta VICX_P0_DATA
         lda #2
-        sta VICX_DMA_CMD
-        rts
+        jmp dma_go
 
 ; Glyph t2 (screen code 1-63) into the font through port 0 (at its place,
 ; step 1): letters HUD_FG on HUD_BG, the space a gap.
@@ -4778,11 +4890,28 @@ buf_eyl: .byte >EYL0, >EYL1
 buf_spr: .byte >SPRTAB0, >SPRTAB1
 dec_lo:  .byte <10000, <1000, <100, <10
 dec_hi:  .byte >10000, >1000, >100, >10
-; the car's pictures: straight, left, right (the right is the left mirrored)
-car_p0:  .byte <P_CAR0, <P_CARL, <P_CARR
-car_p1:  .byte <P_CAR0, <P_CARR, <P_CARL
+; the car's pictures: straight, left, right (the right is the left
+; mirrored), a spin's frame, a spin's frame mirrored
+car_p0:  .byte <P_CAR0, <P_CARL, <P_CARR, <P_CARL, <P_CARR
+car_p1:  .byte <P_CAR0, <P_CARR, <P_CARL, <P_CARR, <P_CARL
 car_xh0: .byte VICX_SW_64 | VICX_SH_64, VICX_SW_64 | VICX_SH_64, VICX_SW_64 | VICX_SH_64 | VICX_S_FLIPX
+         .byte VICX_SW_64 | VICX_SH_64, VICX_SW_64 | VICX_SH_64 | VICX_S_FLIPX
 car_xh1: .byte VICX_SW_64 | VICX_SH_64 | VICX_S_FLIPX, VICX_SW_64 | VICX_SH_64, VICX_SW_64 | VICX_SH_64 | VICX_S_FLIPX
+         .byte VICX_SW_64 | VICX_SH_64, VICX_SW_64 | VICX_SH_64 | VICX_S_FLIPX
+; a spin's turn by its frame count (crash, 50 down to 0): two turns, slowing
+spin_k:  .byte 0, 0, 0, 0, 0, 0, 0, 15, 15, 15, 15, 14, 14, 14, 13, 13, 13, 12, 12, 11, 11
+         .byte 10, 10, 9, 9, 8, 7, 7, 6, 5, 4, 4, 3, 2, 1, 0, 15, 14, 14, 13, 12, 10, 9, 8
+         .byte 7, 6, 5, 4, 3, 1, 0
+; where spin_req's copy comes from (1-8: SPIN's frames; 9: CAR's turning
+; pictures), XRAM bits 8-15 and 16-23 (the assets are page aligned)
+spin_sm: .repeat 8, I
+         .byte >(SPIN + I * 4096)
+         .endrepeat
+         .byte >(CAR + 2048)
+spin_sh: .repeat 8, I
+         .byte ^(SPIN + I * 4096)
+         .endrepeat
+         .byte ^(CAR + 2048)
 .assert <OBJ_V = 0 .and >OBJ_V = 0, error, "object slots: OBJ_V on a 64 KB boundary"
 .assert >P_CAR0 = >P_CARR, error, "the car's patterns cross a page of pattern numbers"
 
@@ -4885,6 +5014,10 @@ state_t:    .res 1
 tsec:       .res 1              ; the clock
 tfr:        .res 1
 crash:      .res 1              ; frames of a spin
+spin_ld:    .res 1              ; the spin's frame in P_CARL/P_CARR (0: the turning pictures)
+spin_req:   .res 1              ; a copy for the IRQ to start: 1-8 a frame, 9 the turning pictures
+spin_dir:   .res 1              ; 1: the spin the other way
+dma_d:      .res 1              ; dma_go's descriptor
 hits:       .res 1              ; (for the tests)
 hit_t:      .res 1              ; no hits for a while after one
 stk:        .res 1
@@ -4936,7 +5069,7 @@ o_grp:      .res NOBJ
 o_hits:     .res NOBJ
 o_vis:      .res NOBJ           ; shown last step
 o_rr:       .res NOBJ           ; its depth row then
-.ifdef RACER_HITS
+.if .defined(RACER_HITS) || .defined(RACER_SPIN)
 dbg_n:      .res 2
 .endif
 .ifdef RACER_TURBO

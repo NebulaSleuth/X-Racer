@@ -31,6 +31,10 @@ a PNG of each picture to look at.
                       bank), each kind at its own scale
   racer_car.bin       the player's car: three 64x64 4-bit patterns (the
                       left half going straight, both halves turning left)
+  racer_spin.bin      the player's car turned for its spin: frames 1-8
+                      (22.5 degrees each, racer_spin.py), a left and a
+                      right 64x64 4-bit pattern each (redrawn only when
+                      racer_spin.py changes: racer_spin.key)
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
 """
@@ -820,6 +824,29 @@ def car_halves(turn):
     return left, right
 
 
+def spin_frames(out):
+    """Write racer_spin.bin (unless racer_spin.py is unchanged since it was
+    written) and return each frame's double-width flag."""
+    import hashlib
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "racer_spin.py")
+    key = hashlib.sha1(open(src, "rb").read()).hexdigest()
+    kpath, bpath = os.path.join(out, "racer_spin.key"), os.path.join(out, "racer_spin.bin")
+    if os.path.exists(kpath) and os.path.exists(bpath):
+        k = open(kpath).read().split()
+        if k and k[0] == key:
+            return [int(v) for v in k[1:]]
+    import racer_spin
+    frames = racer_spin.frames()
+    data = bytearray()
+    for _, left, right in frames:
+        data += pack4(left, 7) + pack4(right, 7)
+    open(bpath, "wb").write(data)
+    dbl = [int(d) for d, _, _ in frames]
+    open(kpath, "w").write(" ".join([key] + [str(d) for d in dbl]))
+    print(f"spin: {len(frames)} frames ({len(data)} bytes)")
+    return dbl
+
+
 # ---------------------------------------------------------------- output
 
 def bank_rgb(pal, bank, idx):
@@ -903,6 +930,9 @@ def main():
     inc.append("os_ll:   .byte " + ", ".join(f"${(w * h // 2) & 255:02X}" for w, h in zip(ws, hs)))
     inc.append("os_lh:   .byte " + ", ".join(f"${(w * h // 2) >> 8:02X}" for w, h in zip(ws, hs)))
     inc.append("sizes:   .byte " + ", ".join(str(s) for s in SIZES))
+    dbl = spin_frames(out)
+    inc.append("; the spin's frames 1-8: shown at double width")
+    inc.append("spin_dbl: .byte 0, " + ", ".join(str(d) for d in dbl))
     open(os.path.join(out, "racer_gen.inc"), "w", newline="\n").write("\n".join(inc) + "\n")
     print(f"objects: {len(OBJECTS)} kinds, {len(obj)} bytes")
 
