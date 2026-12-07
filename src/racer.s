@@ -83,7 +83,7 @@ CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
 LD_IN        = $4400                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
-LD_IN        = $4100                ; the loader's buffer, above this program
+LD_IN        = $4200                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
 .include "demo.inc"
@@ -220,6 +220,7 @@ zl4     = $57                   ; zb's low byte / 16 and / 64
 zl6     = $58
 kcl     = $59                   ; the plane's depth step
 kch     = $5A
+btv     = $5D                   ; compute: plat15 + B (2)
 rblo    = $5B                   ; compute: the region's end, 8.8
 rbhi    = $5C
 nlo     = $34                   ; binary search
@@ -1432,8 +1433,9 @@ regions:
 @zend:  cmp #$55                        ; the road's end
         bcc :+
 @jlast: jmp @last
-:       ; its depth row: whole rows under 4096 units (rn), sixteenths beyond
-        ; (rq); not in view under 410
+:       ; its depth row: 8.8 under 4096 units (rn, rnf), sixteenths beyond
+        ; (rq); not in view under 410.  (Whole rows here moved a curve's
+        ; start by a row at a time, and the far road with it.)
         cmp #$10
         bcs @far
         cmp #2
@@ -1451,9 +1453,9 @@ regions:
         tay
         lda rn,y
         sta RBH,x
-        lda #0
+        lda rnf,y
         sta RBL,x
-        beq @reg
+        jmp @reg
 @far:   asl
         asl
         ora zl6
@@ -1915,9 +1917,12 @@ rq16:   lda zb                          ; zb / 64 - 64
 ; comes from a table for each of the nine curve levels (cq_*, A = -level
 ; * 500), B r + C is a running sum (lin, its change an entry dlin); where
 ; a region ends, lin jumps and its slope changes by what keeps the road
-; and its direction continuous (the unit tables cu and cu2: 500 / r and
-; 500 / r^2).  So a curve far ahead already swings the road's far end
-; aside, as it should, and grows as it comes.  About 145 cycles an entry.
+; and its direction continuous at the region's start, to the fraction of a
+; row (the unit tables cu and cu2: 500 / r and 500 / r^2; cuf and cu2f in
+; eighths of a row near the horizon).  lin is kept at r's whole row, the
+; row the entry shows and the one A / r is looked up at.  So a curve far
+; ahead already swings the road's far end aside, as it should, and grows
+; as it comes, smoothly from frame to frame.  About 140 cycles an entry.
 ;
 ; Near the horizon (above SCUT) a curve moves the road sideways faster than
 ; the road is wide, and three-line entries would stop touching: there an
@@ -1939,6 +1944,7 @@ compute:
         sta bx_eyl + 1
         lda buf_exl,x
         sta @exl + 2
+        sta @exl2 + 2
         lda buf_exh,x
         sta @exh + 2
         lda buf_eyl,x
@@ -1957,16 +1963,15 @@ compute:
         lda #0
         sta mB + 1
         jsr mul16
-        clc
+        sec                             ; (and half a pixel: rounded)
         lda mR + 1
         adc #<320
         sta linl
         lda mR + 2
         adc #>320
         sta linh
-        lda #$80
-        sta linf
         lda #0
+        sta linf
         sta rl
         sta ri
         sta clev                        ; (level 0 below the first region)
@@ -1987,36 +1992,31 @@ compute:
 @go:    tay
         sbc YK,x                        ; scroll Y: row r on the entry's line
 @eyl:   sta EYL0,x
-        lda linf                        ; scroll X: lin (rounded) + the
-        asl                             ; curve's A / r
-        lda linl
+        clc                             ; scroll X: lin (half a pixel up:
+        lda linl                        ; rounded) + the curve's A / r
 @qtl:   adc cq_lo,y
+@exl:   sta EXL0,x
         sta sxl
         lda linh
 @qth:   adc cq_hi,y
         sta sxh
 @lim:   bit @lfar                       ; (JMP above SCUT)
+        cmp #3
+        bcs @clamp
 @lret:  lda zl,y                        ; the stripe: bit 6 of the depth plus
         adc pos0                        ; the car's place
         tay
-        lda sxh
-        cmp #3
-        bcs @clamp
 @strp:  lda STR,y
         ora sxh
 @exh:   sta EXH0,x
-        lda sxl
-@exl:   sta EXL0,x
-@cl_ok:
         sec                             ; r -= the region's step
         lda rl
 @kl:    sbc #0
         sta rl
+        bcc @bor
         lda rh
 @kh:    sbc #0
         sta rh
-        bcc @low
-        cmp #3                          ; (rows 0-2: hardly a road)
         bcc @low
         clc                             ; lin += dlin
         lda linf
@@ -2028,11 +2028,26 @@ compute:
         lda linh
 @ds:    adc #0
         sta linh
-        inx
+@nx:    inx
         cpx nemax
         bcc @ent
 @end:   stx nent
         rts
+@bor:   lda rh                          ; (a whole row more: lin += dlin2)
+@kh2:   sbc #0
+        sta rh
+        bcc @low
+        clc
+        lda linf
+@dl2:   adc #0
+        sta linf
+        lda linl
+@dh2:   adc #0
+        sta linl
+        lda linh
+@ds2:   adc #0
+        sta linh
+        jmp @nx
 @low:   lda rbhi                        ; past the road's end; or a long step
         cmp #3                          ; (a plane seen nearly edge on) went
         bcc @end                        ; past its region: on from that end
@@ -2050,11 +2065,14 @@ compute:
         sta sxl
         lda #2
         sta sxh
-        jmp @strp
+        bne @sxl                        ; (always)
 :       lda #0                          ; left of 0
         sta sxl
         sta sxh
-        jmp @strp
+@sxl:   lda sxl
+@exl2:  sta EXL0,x
+        clc
+        jmp @lret
 @lfar:  sec                             ; scroll X - the last entry's
         lda sxl
         sbc pvl
@@ -2090,12 +2108,27 @@ compute:
         sta pvl
         lda sxh
         sta pvh
-        jmp @lret
+        cmp #3
+        bcs @clamp
+        bcc @sxl                        ; (always)
+@lowr:  lda rbhi                        ; (@low from @newreg, the entry
+        cmp #3                          ; counted already)
+        bcs :+
+        dex
+        jmp @end
+:       sta rh
+        lda rblo
+        sta rl
+        ldy ri
+        jmp @kset
 ; The next row to stop at (rbn): the region's end (rbreal) or, with
 ; stripes, SCUT.
 @newreg:
         lda rh
-        cmp rbreal                      ; the region's end?
+        cmp #3                          ; (rows 0-2: hardly a road; rbreal
+        bcs :+                          ; is 3 at least, so they come here)
+        jmp @lowr
+:       cmp rbreal                      ; the region's end?
         bcc :+
         jmp @strc
 :       ldy rblo                        ; (it ends within a row: past that?)
@@ -2106,8 +2139,13 @@ compute:
         lda rl
         cmp rblo
         bcc @rend
-        lda rh                          ; not yet
-        sec
+        lda rh                          ; not yet (but the stripes end and
+        ldy stron                       ; the limit starts here too, or the
+        beq :+                          ; far road jumps by the step on the
+        cmp #SCUT                       ; frames an entry lands here)
+        bcs :+
+        jmp @strc
+:       sec
         jmp @go
 @rend:  ldy ri
         bne :+
@@ -2133,11 +2171,9 @@ compute:
         lda rblo
         sbc rl
         sta t2
-        sta mB
         lda rbhi
         sbc rh
         sta t3
-        sta mB + 1
 :       lsr t3
         ror t2
         asl t0
@@ -2147,19 +2183,19 @@ compute:
         lda @kh + 1
         sbc t1
         bcs :-
-        sec                             ; the depth row
+        lda rh                          ; the depth row; lin += (plat15 + B)
+        sta mB                          ; * the whole rows it rises
+        sec
         lda rblo
         sbc t2
         sta rl
         lda rbhi
         sbc t3
         sta rh
-        sec                             ; lin += (plat15 + B) * its change / 256
-        lda mB
-        sbc t2
+        sec
+        sbc mB
         sta mB
-        lda mB + 1
-        sbc t3
+        lda #0
         sta mB + 1
         clc
         lda plat15
@@ -2171,26 +2207,30 @@ compute:
         jsr mul16
         clc
         lda linf
-        adc mR + 1
+        adc mR
         sta linf
         lda linl
-        adc mR + 2
+        adc mR + 1
         sta linl
         lda linh
-        adc mR + 3
+        adc mR + 2
         sta linh
         ldy ri
 @kset:  lda RKL,y                       ; the depth step
         sta @kl + 1
         lda RKH,y
         sta @kh + 1
+        sta @kh2 + 1
         lda RBL,y                       ; where it ends: rbreal the first
         sta rblo                        ; whole row at or past that
         cmp #1
         lda RBH,y
         sta rbhi
         adc #0
-        sta rbreal
+        cmp #3
+        bcs :+
+        lda #3
+:       sta rbreal
         lda RL,y                        ; dL: the change of level
         sta t0
         sec
@@ -2210,21 +2250,136 @@ compute:
         lda cqh_hi,y
         sta @qth + 2
         lda dlev
-        beq @slope                      ; the same curve
-        ; lin += dL * 500 / r (the A / r term's jump, so the road goes on
-        ; where it was)
-        sta mA
-        ldy #0
+        bne :+
+        jmp @slope                      ; the same curve
+:       ; The curve changes where the region starts, rb0 (8.8: the last
+        ; region's end, or the window's bottom), not at this entry's row r:
+        ; with that row the curve's start moved by up to a step from frame
+        ; to frame, and the far road swung with it.  500 / rb0 and
+        ; 500 / rb0^2: under row 31 from cuf and cu2f (eighths of a row),
+        ; beyond from cu and cu2 (whole rows).
+        ldy ri
+        bne :+
+        lda #0
+        sta t2
+        lda #ROW_BOT
+        bne @rb0                        ; (always)
+:       lda RBL - 1,y
+        sta t2
+        lda RBH - 1,y
+@rb0:   sta t3
+        cmp #31
+        bcs @rbw
+        lda t2                          ; (rb0 + 1/16) * 8
+        adc #$10                        ; (carry clear)
+        sta t0
+        lda t3
+        adc #0
+        asl t0
+        rol
+        asl t0
+        rol
+        asl t0
+        rol
+        tay
+        lda cu2f_lo,y
+        sta t0
+        lda cu2f_hi,y
+        sta t1
+        lda cuf_lo,y
+        sta mB
+        lda cuf_hi,y
+        jmp @rbt
+@rbw:   lda t2                          ; (rounded; rn reaches 160.6)
         cmp #$80
+        lda t3
+        adc #0
+        cmp #ROW_BOT + 1
         bcc :+
-        dey
-:       sty mA + 1
-        ldy rh
+        lda #ROW_BOT
+:       tay
+        lda cu2_lo,y
+        sta t0
+        lda cu2_hi,y
+        sta t1
         lda cu_lo,y
         sta mB
         lda cu_hi,y
-        sta mB + 1
-        jsr mul16
+@rbt:   sta mB + 1
+        sec                             ; t3.t2 = rb0 - r's whole row (lin's
+        lda t3                          ; row): how far past it this entry is
+        sbc rh
+        sta t3
+        bcs :+
+        lda #0
+        sta t2
+        sta t3
+:       ; lin += dL * 500 / rb0 (the A / r term's jump, so the road goes on
+        ; where it was); B -= dL * 500 / rb0^2 (and its direction too), and
+        ; lin += that * (rb0 - r): the new direction from rb0 on
+        lda has_math
+        bne :+
+        jmp @xsoft
+:       ldy #0                          ; (the maths unit, straight)
+        lda dlev
+        bpl :+
+        dey
+:       sta VICX_MATH_AL
+        sty VICX_MATH_AH
+        lda mB
+        sta VICX_MATH_BL
+        lda mB + 1
+        sta VICX_MATH_BH
+        lda #VICX_MATH_MULS
+        sta VICX_MATH_OP
+:       lda VICX_MATH_OP
+        bmi :-
+        clc
+        lda linl
+        adc VICX_MATH_R0
+        sta linl
+        lda linh
+        adc VICX_MATH_R1
+        sta linh
+        lda t0
+        sta VICX_MATH_BL
+        lda t1
+        sta VICX_MATH_BH
+        lda #VICX_MATH_MULS
+        sta VICX_MATH_OP
+:       lda VICX_MATH_OP
+        bmi :-
+        sec
+        lda pl
+        sbc VICX_MATH_R0
+        sta pl
+        lda VICX_MATH_R0
+        sta VICX_MATH_AL
+        lda ph
+        sbc VICX_MATH_R1
+        sta ph
+        lda VICX_MATH_R1
+        sta VICX_MATH_AH
+        lda t2
+        sta VICX_MATH_BL
+        lda t3
+        sta VICX_MATH_BH
+        lda #VICX_MATH_MULS
+        sta VICX_MATH_OP
+:       lda VICX_MATH_OP
+        bmi :-
+        clc
+        lda linf
+        adc VICX_MATH_R1
+        sta linf
+        lda linl
+        adc VICX_MATH_R2
+        sta linl
+        lda linh
+        adc VICX_MATH_R3
+        sta linh
+        jmp @slope
+@xsoft: jsr @mdl
         clc
         lda linl
         adc mR
@@ -2232,20 +2387,11 @@ compute:
         lda linh
         adc mR + 1
         sta linh
-        ; B -= dL * 500 / r^2 (and its direction too)
-        lda dlev
-        sta mA
-        ldy #0
-        cmp #$80
-        bcc :+
-        dey
-:       sty mA + 1
-        ldy rh
-        lda cu2_lo,y
+        lda t0
         sta mB
-        lda cu2_hi,y
+        lda t1
         sta mB + 1
-        jsr mul16
+        jsr @mdl
         sec
         lda pl
         sbc mR
@@ -2253,22 +2399,50 @@ compute:
         lda ph
         sbc mR + 1
         sta ph
+        lda mR
+        sta mA
+        lda mR + 1
+        sta mA + 1
+        lda t2
+        sta mB
+        lda t3
+        sta mB + 1
+        jsr mul16
+        clc
+        lda linf
+        adc mR + 1
+        sta linf
+        lda linl
+        adc mR + 2
+        sta linl
+        lda linh
+        adc mR + 3
+        sta linh
+        jmp @slope
+@mdl:   lda dlev                        ; mR = dL * mB
+        sta mA
+        ldy #0
+        cmp #$80
+        bcc :+
+        dey
+:       sty mA + 1
+        jmp mul16
 @slope: ldy ri
         lda RKH,y
         cmp #$FF
         bne @vis
         ; a hidden region: r goes to its end without a line, lin with it
-        ; (-(plat15 + B) * rows / 256)
-        sec
+        ; (-(plat15 + B) * its whole rows)
         lda rl
-        sbc rblo
-        sta mB
+        cmp rblo
         lda rh
         sbc rbhi
         bcc @hnx                        ; (past it already)
-        lsr
+        lda rh
+        sbc rbhi                        ; (carry set)
+        sta mB
+        lda #0
         sta mB + 1
-        ror mB
         lda hid_hi                      ; the nearest one: for the objects
         bne :+
         lda rh
@@ -2290,49 +2464,65 @@ compute:
         adc ph
         sta mA + 1
         jsr mul16
-        ldy #2
-:       sec
+        sec
         lda linf
-        sbc mR + 1
+        sbc mR
         sta linf
         lda linl
-        sbc mR + 2
+        sbc mR + 1
         sta linl
         lda linh
-        sbc mR + 3
+        sbc mR + 2
         sta linh
-        dey
-        bne :-
 @hnx:   inc ri
         ldy ri
         jmp @kset
-@vis:   ; dlin = -(plat15 + B) * step / 256 (r falls by the step an entry:
-        ; the car's place across the road and the curve's B, both times r)
+@vis:   ; dlin = -(plat15 + B) * the step's whole rows: lin stays at the
+        ; whole row of r (the row shown, and the curve's A / r: out near
+        ; the horizon a row is many pixels of A / r, and lin at r's
+        ; fraction made the far road shake as the car moved); dlin2, a
+        ; row more, where r's fraction borrows one.  (The car's place
+        ; across the road and the curve's B, both times r.)
         clc
         lda plat15
         adc pl
         sta mA
+        sta btv
         lda plat15 + 1
         adc ph
         sta mA + 1
+        sta btv + 1
         ldy ri
-        lda RKL,y
-        sta mB
         lda RKH,y
+        sta mB
+        lda #0
         sta mB + 1
         jsr mul16
+        ldy #0                          ; (plat15 + B)'s sign
+        lda btv + 1
+        bpl :+
+        dey
+:       sty t0
         sec
         lda #0
-        sbc mR + 1
+        sbc mR
         sta @dl + 1
         lda #0
-        sbc mR + 2
+        sbc mR + 1
         sta @dh + 1
-@sign:  ldy #0                          ; its sign, for lin's third byte
-        cmp #$80
-        bcc :+
-        dey
-:       sty @ds + 1
+        lda #0
+        sbc mR + 2
+        sta @ds + 1
+        sec
+        lda @dl + 1
+        sbc btv
+        sta @dl2 + 1
+        lda @dh + 1
+        sbc btv + 1
+        sta @dh2 + 1
+        lda @ds + 1
+        sbc t0
+        sta @ds2 + 1
         inc ri
 @strc:  lda rh                          ; the stripes' end
         ldy stron
@@ -2483,7 +2673,10 @@ recip:  lda has_math
         lsr t0
         ror
         tay
+        lda rnf,y                       ; (rounded)
+        cmp #$80
         lda rn,y
+        adc #0
         rts
 @far:   jsr rq16                        ; 16 times it, rounded
         clc
