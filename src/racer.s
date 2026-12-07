@@ -1236,9 +1236,22 @@ d1_set: ldx #<(VICX_DMADESC + 1 * 32 + VICX_D_FLAGS)
 ; 32 bytes a frame, 25 of them the SID's registers) into the SID; it loops.
 ; The frame comes from XRAM by DMA (descriptor 1) into mbuf: the CPU halts
 ; while it runs, so it is there at the next instruction.  (Not through an
-; XRAM window: those fail in the Ultimate's turbo.)  Uses A, X, Y.
-music:  lda VICX_DMA_CMD                ; a DMA of the main program's first
-        bmi music                       ; (a start while busy is ignored)
+; XRAM window: those fail in the Ultimate's turbo.)  Only in a game, and
+; not with MUSIC NONE: else the voices and the volume off.  Uses A, X, Y.
+music:  lda state
+        cmp #ST_PLAY
+        bne @mute
+        lda msong
+        cmp #NSONGS
+        bcc @wait
+@mute:  lda #0
+        sta $D404
+        sta $D40B
+        sta $D412
+        sta $D418
+        rts
+@wait:  lda VICX_DMA_CMD                ; a DMA of the main program's first
+        bmi @wait                       ; (a start while busy is ignored)
         lda #VICX_DMA_SRC_XRAM | VICX_DMA_DST_C64
         jsr d1_set
         lda #0                          ; MUSIC + mf * 32: (mf * 256) / 8
@@ -3284,6 +3297,7 @@ new_game:
         sta minfo
         lda #NOBJ
         sta onmax
+        jsr song_set                    ; the song from its start
         lda #0
         jsr layout
         lda #27                         ; (a stage: about 21 s at the top)
@@ -4751,7 +4765,7 @@ menu_run:
         beq @rts
         ldx msong
         inx
-        cpx #NSONGS
+        cpx #NSONGS + 1                 ; (the songs, then NONE)
         bcc :+
         ldx #0
 :       stx msong
@@ -4785,7 +4799,10 @@ turbo_set:
 ; Song msong from its start (the music IRQ reads these: held off).
 song_set:
         ldx msong
-        php
+        cpx #NSONGS                     ; (NONE: nothing to set)
+        bcc :+
+        rts
+:       php
         sei
         lda song_m,x
         sta sbase_m
@@ -5696,7 +5713,7 @@ mtpl:       SCR " START GAME     "
             SCR " TURBO          "
             SCR " VOLUME         "
             SCR " INFORMATION    "
-song_name:  SCR "RACER  SUNSET RUSH   COAST  NIGHT  MIRAGE NEON   STORM  VICTORY"
+song_name:  SCR "RACER  SUNSET RUSH   COAST  NIGHT  MIRAGE NEON   STORM  VICTORYNONE   "
 txt_tv:     SCR "MANUAL OFF    ON     "
 ; where each line starts on the panel (32, 48 + 16 * line): its pattern
 ; and row; where each column is: its pattern (of three across) and byte
@@ -5856,7 +5873,7 @@ volume:     .res 1              ; the music's volume, 0-9
 volx16:     .res 1              ; volume * 16
 mtmp:       .res 1              ; (music, IRQ)
 tmode:      .res 1              ; turbo: 0 none, 1 $D031, 2 $D030
-msong:      .res 1              ; the song, 0 to NSONGS - 1
+msong:      .res 1              ; the song, 0 to NSONGS - 1; NSONGS: none
 sbase_m:    .res 1              ; its start in XRAM, bits 8-15
 sbase_h:    .res 1              ; and 16-23
 spages:     .res 1              ; its length, 8 KB pages
