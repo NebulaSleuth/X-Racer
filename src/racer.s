@@ -3329,13 +3329,16 @@ reset_run:
         sta pos2
         sta stage
 :       jsr pal_stage
-        ldx #NOBJ - 1
-:       lda #0
-        sta o_act,x
+        ldx #NOBJ - 1                   ; no object, none shown last step
+:       lda #0                          ; (else one would stay in the list,
+        sta o_act,x                     ; showing whatever its slot holds now)
+        sta o_vis,x
         lda #$FF
         sta o_size,x
         dex
         bpl :-
+        lda #0
+        sta lastn
         ldx #NRIV - 1
 :       stx ob
         txa                             ; 3000 + 6144 i ahead
