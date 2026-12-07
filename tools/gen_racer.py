@@ -38,6 +38,7 @@ a PNG of each picture to look at.
                       (RACER) drawn on it: six 64x64 4-bit patterns, the top
                       row left to right, then the bottom row (the menu's
                       lines are blitted onto it at run time)
+  racer_panel2.bin    the same panel without the title (the INFORMATION pages)
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
 """
@@ -1031,6 +1032,11 @@ def main():
         car += pack4(half, 7)
     open(os.path.join(out, "racer_car.bin"), "wb").write(car)
     pimg, corner, edge = panel()
+    pdata = bytearray()                             # without the title (the
+    for py in (0, 64):                              # INFORMATION pages)
+        for px in (0, 64, 128):
+            pdata += pack4([v for row in pimg[py:py + 64] for v in row[px:px + 64]], 7)
+    open(os.path.join(out, "racer_panel2.bin"), "wb").write(pdata)
     limg = logo()
     for y, row in enumerate(limg):                  # the title on the panel's top
         for x, v in enumerate(row):

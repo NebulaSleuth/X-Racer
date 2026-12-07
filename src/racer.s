@@ -60,7 +60,8 @@
 ;                   traffic, =3: on the grass among the roadside objects)
 ;   RACER_HITS      exit code: the collisions in 600 steps
 ;   RACER_SPIN      a spin every 150 frames, each the other way
-;   RACER_MENU      the menu by a script: down, right (stage 2), up, fire
+;   RACER_MENU      the menu by a script: down, right (song 2), up, fire
+;   RACER_INFO      the menu by a script: INFORMATION, then the next page
 ;   RACER_POS=n     the run starts at block n of the lap's 256
 ;   RACER_TURBO=n   with RACER_EH=1, turbo's road at 1 MHz: the game stops
 ;                   at step n (t_frz) and the road IRQs write every third
@@ -81,11 +82,11 @@ NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FE
 HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
-.if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU)
-LD_IN        = $4D80                ; (a test build is longer; it gets its
+.if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO)
+LD_IN        = $5100                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
-LD_IN        = $4D80                ; the loader's buffer, above this program
+LD_IN        = $5100                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
 .include "demo.inc"
@@ -114,9 +115,12 @@ P_CAR0  = CAR_V / 32            ; going straight, left half
 P_CARL  = CAR_V / 32 + 64       ; turning left: left half
 P_CARR  = CAR_V / 32 + 128      ;               right half
 FONT4_V = $0F800                ; the menu's font: 64 glyphs, 8x8 4-bit, to $10000
-PANEL_V = $1D000                ; the menu's panel: objects 13-15's slots (OMENU)
+PANEL_V = $1D000                ; the menu's panel: objects 13-15's slots
 P_PANEL = PANEL_V / 32
-OMENU   = 13                    ; objects in the demo behind the menu
+OMENU   = 12                    ; objects in the demo behind the menu
+BAR_V   = $1C000                ; the hint bar: object 12's slots, four 64x32 4-bit
+P_BAR   = BAR_V / 32
+TBUF    = LD_IN                 ; a page or a hint from XRAM (free once loaded)
 
 ; --- C64 RAM (under BASIC; the program runs with $01 = $35) ------------------
 EXL0    = $A000                 ; entry tables, two buffers: scroll X low,
@@ -3277,6 +3281,7 @@ new_game:
         jsr reset_run
         lda #0                          ; (the panel's slots: objects again)
         sta panel_ok
+        sta minfo
         lda #NOBJ
         sta onmax
         lda #0
@@ -3678,9 +3683,9 @@ sticks:
         and #$1F
 .endif
         sta stk
-.ifdef RACER_MENU
+.if .defined(RACER_MENU) || .defined(RACER_INFO)
         inc dbg_n                       ; test: the menu by a script
-        ldx #3
+        ldx #MTEST_N - 1
 @mt:    lda dbg_n
         cmp mtest_t,x
         bne :+
@@ -4685,7 +4690,10 @@ menu_run:
         lda t0                          ; (anything pressed: the lines again)
         beq :+
         inc mdirty
-:        lda t0
+:       lda minfo                       ; the INFORMATION pages
+        beq :+
+        jmp info_run
+:       lda t0
         and #JOY_UP
         beq :+
         lda msel
@@ -4695,7 +4703,7 @@ menu_run:
         and #JOY_DOWN
         beq :+
         lda msel
-        cmp #3
+        cmp #4
         bcs :+
         inc msel
 :       ldx msel
@@ -4704,7 +4712,10 @@ menu_run:
         beq @stage
         dex
         beq @turbo
-        lda t0                          ; MUSIC 0-9
+        dex
+        beq @vol
+        jmp info_enter
+@vol:   lda t0                          ; VOLUME 0-9
         and #JOY_LEFT
         beq :+
         lda volume
@@ -4802,12 +4813,14 @@ vol_set:
 ; before the one chosen; the characters that changed (against mshown)
 ; blitted onto the panel from the 4-bit font (FONT4_V) by descriptor 0.
 menu_draw:
+        lda minfo                       ; (not over a page)
+        bne :+
         lda mdirty                      ; (only when something changed: the
-        bne :+                          ; demo's step is near two frames)
-        rts
+        bne :++                         ; demo's step is near two frames)
+:       rts
 :       lda #0
         sta mdirty
-        ldx #63                         ; the lines
+        ldx #79                         ; the lines
 :       lda mtpl,x
         sta mtxt,x
         dex
@@ -4853,8 +4866,8 @@ menu_draw:
         sta mtxt + 48 + 9
         ; the characters that changed
         lda #0
-        sta t3                          ; (the descriptor set up yet)
-        ldx #63
+        sta gfix                        ; (the descriptor set up yet)
+        ldx #79
 @ch:    lda mtxt,x
         cmp mshown,x
         beq @nx
@@ -4865,12 +4878,40 @@ menu_draw:
         DMA_WAIT                        ; (descriptor 0 free again)
         rts
 
-; Character X of mtxt (line X / 16, column X & 15) onto the panel: 8x8
-; 4-bit, a row of 4 bytes into the panel's pattern rows of 32.  Keeps X.
-glyph4: stx t2
-        lda t3
+; Character X of mtxt (line X / 16, column X & 15) onto the panel.  Keeps X.
+glyph4: stx gsave
+        lda mtxt,x
+        sta gcode
+        txa                             ; the line's start + the column's
+        lsr
+        lsr
+        lsr
+        lsr
+        tay
+        txa
+        and #15
+        tax
+        clc
+        lda ml_l,y
+        adc mc_l,x
+        sta gd_l
+        lda ml_m,y
+        adc mc_m,x
+        sta gd_m
+        lda ml_h,y
+        adc #0
+        sta gd_h
+        jsr g4blit
+        ldx gsave
+        rts
+
+; Glyph gcode (a screen code) to gd (VRAM): 8x8 4-bit from the font, a row
+; of 4 bytes into rows of 32 (a 64-pixel pattern), by descriptor 0, whose
+; fixed part is set once a batch (gfix 0 at a batch's start).
+g4blit: lda gfix
         bne :+
-        inc t3                          ; the descriptor's fixed part, once
+        inc gfix
+        DMA_WAIT
         VICX_P0_SET VICX_DMADESC + VICX_D_OP, VICX_STEP_1
         lda #VICX_DMA_COPY
         sta VICX_P0_DATA
@@ -4899,8 +4940,7 @@ glyph4: stx t2
         sta VICX_P0_DATA
 :       DMA_WAIT
         VICX_P0_SET VICX_DMADESC + VICX_D_SRC, VICX_STEP_1
-        ldx t2
-        lda mtxt,x                      ; FONT4_V + code * 32
+        lda gcode                       ; FONT4_V + code * 32
         and #63
         asl
         asl
@@ -4908,7 +4948,7 @@ glyph4: stx t2
         asl
         asl
         sta VICX_P0_DATA                ; (FONT4_V's low byte is 0)
-        lda mtxt,x
+        lda gcode
         and #63
         lsr
         lsr
@@ -4921,44 +4961,265 @@ glyph4: stx t2
         sta VICX_P0_DATA
         lda #0
         sta VICX_P0_DATA
-        txa                             ; the line's start + the column's
-        lsr
-        lsr
-        lsr
-        lsr
-        tay
-        txa
-        and #15
-        tax
-        clc
-        lda ml_l,y
-        adc mc_l,x
+        lda gd_l
         sta VICX_P0_DATA
-        lda ml_m,y
-        adc mc_m,x
+        lda gd_m
         sta VICX_P0_DATA
-        lda ml_h,y
-        adc #0
+        lda gd_h
         sta VICX_P0_DATA
         lda #0
         sta VICX_P0_DATA
+        jmp dma_go
+
+; Bytes from XRAM xs (24-bit) to TBUF, A of them (at most 255) or 308 with
+; carry set (a page), by descriptor 0 (the CPU halts while it runs).
+xfetch: php
+        pha
+        DMA_WAIT
+        VICX_P0_SET VICX_DMADESC + VICX_D_OP, VICX_STEP_1
+        lda #VICX_DMA_COPY
+        sta VICX_P0_DATA
+        lda #VICX_DMA_SRC_XRAM | VICX_DMA_DST_C64
+        sta VICX_P0_DATA
+        lda xs_l
+        sta VICX_P0_DATA
+        lda xs_m
+        sta VICX_P0_DATA
+        lda xs_h
+        sta VICX_P0_DATA
+        lda #0
+        sta VICX_P0_DATA
+        lda #<TBUF
+        sta VICX_P0_DATA
+        lda #>TBUF
+        sta VICX_P0_DATA
+        lda #0
+        sta VICX_P0_DATA
+        sta VICX_P0_DATA
+        pla
+        plp
+        bcc :+
+        lda #<INFO_PAGE
+        sta VICX_P0_DATA
+        lda #>INFO_PAGE
+        bne :++
+:       sta VICX_P0_DATA
+        lda #0
+:       sta VICX_P0_DATA
+        VICX_P0_SET VICX_DMADESC + VICX_D_NEXT, VICX_STEP_1
+        lda #VICX_DMA_NONE
+        sta VICX_P0_DATA
+        lda #0
         jsr dma_go
-        ldx t2
+        DMA_WAIT
         rts
 
-; The text sprites in the game (A = 0) or hidden behind the menu (1):
-; TIME, STAGE, the speed and the score (the frame rate stays).
-layout: tax
-        lda #VICX_S_ON
-        cpx #0
-        beq :+
+; The hint bar's text by the turbo (or how to page through INFORMATION),
+; drawn when it changes.
+hint_upd:
+        lda #3
+        ldx minfo
+        bne @h
+        lda #0                          ; no turbo registers
+        ldx tmode
+        beq @h
+        lda #2                          ; 1 MHz
+        ldx turbo
+        beq @h
+        lda #1                          ; turbo on
+@h:     cmp hshown
+        bne :+
+        rts
+:       sta hshown
+        ; falls into bar_draw
+
+; Hint A (4 lines of 32) from XRAM onto the bar: character (l, c) at
+; BAR_V + (c / 8) * 1024 + l * 256 + (c & 7) * 4.
+bar_draw:
+        lsr                             ; INFO + NPAGES * INFO_PAGE + A * 128
+        tax                             ; (A / 2 the middle byte, its bit 0
+        lda #0                          ; the low byte's bit 7)
+        ror
+        clc
+        adc #<(INFO + NPAGES * INFO_PAGE)
+        sta xs_l
+        txa
+        adc #>(INFO + NPAGES * INFO_PAGE)
+        sta xs_m
+        lda #^(INFO + NPAGES * INFO_PAGE)
+        adc #0
+        sta xs_h
+        lda #INFO_HINT
+        clc
+        jsr xfetch
         lda #0
-:       ldx #3
-:       ldy lay_e,x
-        sta SPRTAB0 + VICX_S_YH,y
-        sta SPRTAB1 + VICX_S_YH,y
+        sta gfix
+        ldx #127
+@c:     stx gsave
+        lda TBUF,x
+        sta gcode
+        txa
+        and #7
+        asl
+        asl
+        sta gd_l
+        txa                             ; (c / 8) * 4 + l
+        and #$18
+        lsr
+        sta gd_m
+        txa
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        clc
+        adc gd_m
+        adc #>BAR_V
+        sta gd_m
+        lda #^BAR_V
+        sta gd_h
+        jsr g4blit
+        ldx gsave
         dex
-        bpl :-
+        bpl @c
+        DMA_WAIT
+        rts
+
+; INFORMATION: fire on its line opens the pages (the panel without the
+; title, page 1); left and right turn them, fire goes back to the menu.
+info_enter:
+        lda t0
+        and #JOY_FIRE
+        bne :+
+        rts
+:       lda #1
+        sta minfo
+        lda #0
+        sta ipage
+        XRAM_TO_VRAM PANEL2, PANEL_V, PANEL2_LEN
+        jmp info_page
+info_run:
+        lda t0
+        and #JOY_LEFT
+        beq :+
+        lda ipage
+        beq @r
+        dec ipage
+        jmp info_page
+:       lda t0
+        and #JOY_RIGHT
+        beq :+
+        lda ipage
+        cmp #NPAGES - 1
+        bcs @r
+        inc ipage
+        jmp info_page
+:       lda t0
+        and #JOY_FIRE
+        beq @r
+        lda #0
+        sta minfo
+        jmp panel_show
+@r:     rts
+
+; Page ipage (14 lines of 22) from XRAM onto the panel at (8, 8): line l,
+; column c at il[l] + ic[c].
+info_page:
+        lda ipage
+        tax
+        lda pg_l,x
+        clc
+        adc #<INFO
+        sta xs_l
+        lda pg_m,x
+        adc #>INFO
+        sta xs_m
+        lda #^INFO
+        adc #0
+        sta xs_h
+        sec
+        jsr xfetch
+        lda #0
+        sta gfix
+        sta ii                          ; the character in TBUF (iip: past 255)
+        sta iip
+        sta il
+@ln:    lda #0
+        sta ic
+@cl:    ldx ii
+        lda iip
+        bne :+
+        lda TBUF,x
+        jmp :++
+:       lda TBUF + 256,x
+:       sta gcode
+        ldy il
+        ldx ic
+        clc
+        lda il_l,y
+        adc ic_l,x
+        sta gd_l
+        lda il_m,y
+        adc ic_m,x
+        sta gd_m
+        lda il_h,y
+        sta gd_h
+        jsr g4blit
+        inc ii
+        bne :+
+        inc iip
+:       inc ic
+        lda ic
+        cmp #22
+        bne @cl
+        inc il
+        lda il
+        cmp #14
+        bne @ln
+        lda #0
+        sta iip
+        DMA_WAIT
+        rts
+
+; Text sprites 0, 1, 3 and 6: TIME, STAGE, the speed and the score in the
+; game (A = 0), the hint bar's four pieces behind the menu (1), in both
+; sprite tables.
+layout: cmp #0
+        bne @menu
+        ldx #3
+@g:     ldy lay_e,x
+        lda #8
+        sta t0
+:       lda txt_spr,y
+        sta SPRTAB0,y
+        sta SPRTAB1,y
+        iny
+        dec t0
+        bne :-
+        dex
+        bpl @g
+        rts
+@menu:  ldx #3
+@m:     ldy lay_e,x
+        stx t1
+        txa
+        asl
+        asl
+        asl
+        tax
+        lda #8
+        sta t0
+:       lda bar_spr,x
+        sta SPRTAB0,y
+        sta SPRTAB1,y
+        inx
+        iny
+        dec t0
+        bne :-
+        ldx t1
+        dex
+        bpl @m
         rts
 
 ; The panel's entries into both tables (off), the 4-bit font (from the
@@ -5029,7 +5290,7 @@ menu_init:
 ; all its lines to be drawn.
 panel_show:
         XRAM_TO_VRAM PANEL, PANEL_V, PANEL_LEN
-        ldx #63
+        ldx #79
         lda #$FF
 :       sta mshown,x
         dex
@@ -5037,6 +5298,8 @@ panel_show:
         lda #1
         sta panel_ok
         sta mdirty
+        lda #$FF                        ; (the bar's slots were an object's)
+        sta hshown
         rts
 
 ; The panel on in this step's table while the menu shows, else off.
@@ -5085,6 +5348,7 @@ hud:    lda state                       ; TIME nn, or the demo's title
         cmp #ST_DEMO
         bne @time
         jsr menu_draw                   ; the menu's lines, on the panel
+        jsr hint_upd                    ; and the hint under it
         jmp @chars
 @time:  lda tsec
         jsr two
@@ -5415,19 +5679,64 @@ pal_sh:     .byte ^PAL, ^(PAL + 960), ^(PAL + 2 * 960), ^(PAL + 3 * 960)
 .ifdef RACER_MENU
 mtest_t:    .byte 100, 130, 160, 190
 mtest_s:    .byte JOY_DOWN, JOY_RIGHT, JOY_UP, JOY_FIRE
+MTEST_N = 4
+.endif
+.ifdef RACER_INFO
+mtest_t:    .byte 100, 105, 110, 115, 120, 170, 230
+mtest_s:    .byte JOY_DOWN, JOY_DOWN, JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_RIGHT, JOY_FIRE
+MTEST_N = 7
 .endif
 ; the menu's lines (menu_draw), 16 characters each
 mtpl:       SCR " START GAME     "
             SCR " MUSIC          "
             SCR " TURBO          "
             SCR " VOLUME         "
+            SCR " INFORMATION    "
 song_name:  SCR "RACER  SUNSET RUSH   COAST  NIGHT  MIRAGE NEON   STORM  VICTORY"
 txt_tv:     SCR "MANUAL OFF    ON     "
 ; where each line starts on the panel (32, 48 + 16 * line): its pattern
 ; and row; where each column is: its pattern (of three across) and byte
-ml_l:       .byte <(PANEL_V + 48 * 32), <(PANEL_V + 3 * 2048), <(PANEL_V + 3 * 2048 + 16 * 32), <(PANEL_V + 3 * 2048 + 32 * 32)
-ml_m:       .byte >(PANEL_V + 48 * 32), >(PANEL_V + 3 * 2048), >(PANEL_V + 3 * 2048 + 16 * 32), >(PANEL_V + 3 * 2048 + 32 * 32)
-ml_h:       .byte ^(PANEL_V + 48 * 32), ^(PANEL_V + 3 * 2048), ^(PANEL_V + 3 * 2048 + 16 * 32), ^(PANEL_V + 3 * 2048 + 32 * 32)
+ml_l:       .byte <(PANEL_V + 48 * 32), <(PANEL_V + 3 * 2048), <(PANEL_V + 3 * 2048 + 16 * 32), <(PANEL_V + 3 * 2048 + 32 * 32), <(PANEL_V + 3 * 2048 + 48 * 32)
+ml_m:       .byte >(PANEL_V + 48 * 32), >(PANEL_V + 3 * 2048), >(PANEL_V + 3 * 2048 + 16 * 32), >(PANEL_V + 3 * 2048 + 32 * 32), >(PANEL_V + 3 * 2048 + 48 * 32)
+ml_h:       .byte ^(PANEL_V + 48 * 32), ^(PANEL_V + 3 * 2048), ^(PANEL_V + 3 * 2048 + 16 * 32), ^(PANEL_V + 3 * 2048 + 32 * 32), ^(PANEL_V + 3 * 2048 + 48 * 32)
+; an INFORMATION page's lines and columns on the panel (from (8, 8)): line
+; l at row 8 + 8 l of the top or bottom patterns, column c in pattern
+; (1 + c) / 8 at byte ((1 + c) & 7) * 4; each page's place in INFO
+il_l:
+  .repeat 14, L
+        .byte <(PANEL_V + ((1 + L) / 8) * 3 * 2048 + ((1 + L) .mod 8) * 8 * 32)
+  .endrepeat
+il_m:
+  .repeat 14, L
+        .byte >(PANEL_V + ((1 + L) / 8) * 3 * 2048 + ((1 + L) .mod 8) * 8 * 32)
+  .endrepeat
+il_h:
+  .repeat 14, L
+        .byte ^(PANEL_V + ((1 + L) / 8) * 3 * 2048 + ((1 + L) .mod 8) * 8 * 32)
+  .endrepeat
+ic_l:
+  .repeat 22, C
+        .byte <(((1 + C) / 8) * 2048 + ((1 + C) .mod 8) * 4)
+  .endrepeat
+ic_m:
+  .repeat 22, C
+        .byte >(((1 + C) / 8) * 2048 + ((1 + C) .mod 8) * 4)
+  .endrepeat
+pg_l:
+  .repeat NPAGES, P
+        .byte <(P * INFO_PAGE)
+  .endrepeat
+pg_m:
+  .repeat NPAGES, P
+        .byte >(P * INFO_PAGE)
+  .endrepeat
+; the hint bar under the panel: four 64x32 pieces at (64, 172) (bank 7)
+bar_spr:
+  .repeat 4, K
+        .byte <(64 + 64 * K), ((64 + 64 * K) >> 8) | VICX_SW_64 | VICX_SH_32, 172, VICX_S_ON
+        .word P_BAR + K * 32
+        .byte 7, 0
+  .endrepeat
 mc_l:
   .repeat 16, C
         .byte <(((4 + C) / 8) * 2048 + ((4 + C) .mod 8) * 4)
@@ -5448,7 +5757,7 @@ vtab:
       .byte (N * V + 4) / 9
     .endrepeat
   .endrepeat
-; the panel, 192x128 at (96, 58): six patterns, the top row then the
+; the panel, 192x128 at (96, 40): six patterns, the top row then the
 ; bottom (bank 7, 4-bit, hits nothing, off)
 .macro PANEL_SP xx, yy, pat, fl
         .byte <(xx), (>(xx) & 3) | VICX_SW_64 | VICX_SH_64 | (fl), yy, 0
@@ -5456,12 +5765,12 @@ vtab:
         .byte 7, 0
 .endmacro
 panel_tab:
-        PANEL_SP 96, 58, P_PANEL, 0
-        PANEL_SP 160, 58, P_PANEL + 64, 0
-        PANEL_SP 224, 58, P_PANEL + 128, 0
-        PANEL_SP 96, 122, P_PANEL + 192, 0
-        PANEL_SP 160, 122, P_PANEL + 256, 0
-        PANEL_SP 224, 122, P_PANEL + 320, 0
+        PANEL_SP 96, 40, P_PANEL, 0
+        PANEL_SP 160, 40, P_PANEL + 64, 0
+        PANEL_SP 224, 40, P_PANEL + 128, 0
+        PANEL_SP 96, 104, P_PANEL + 192, 0
+        PANEL_SP 160, 104, P_PANEL + 256, 0
+        PANEL_SP 224, 104, P_PANEL + 320, 0
 msg_go:    SCR "    GO  GO  GO  "
 msg_check: SCR "   CHECKPOINT   "
 msg_over:  SCR "    TIME  UP    "
@@ -5552,8 +5861,24 @@ hfast:      .res 1              ; steps of quick text redrawing left
 onmax:      .res 1              ; objects in use: OMENU behind the menu, else NOBJ
 panel_ok:   .res 1              ; the panel is in its slots
 mdirty:     .res 1              ; the menu's lines to be drawn again
-mtxt:       .res 64             ; the menu's lines
-mshown:     .res 64             ; as drawn on the panel
+mtxt:       .res 80             ; the menu's lines
+mshown:     .res 80             ; as drawn on the panel
+minfo:      .res 1              ; 1: the INFORMATION pages show
+ipage:      .res 1              ; their page
+hshown:     .res 1              ; the hint on the bar ($FF: none yet)
+gcode:      .res 1              ; g4blit: the glyph
+gd_l:       .res 1              ; and where to (VRAM)
+gd_m:       .res 1
+gd_h:       .res 1
+gfix:       .res 1              ; descriptor 0 set up for glyphs this batch
+gsave:      .res 1
+xs_l:       .res 1              ; xfetch: from (XRAM)
+xs_m:       .res 1
+xs_h:       .res 1
+ii:         .res 1              ; info_page: the character, line, column
+iip:        .res 1
+il:         .res 1
+ic:         .res 1
 hits:       .res 1              ; (for the tests)
 hit_t:      .res 1              ; no hits for a while after one
 stk:        .res 1
@@ -5605,7 +5930,7 @@ o_grp:      .res NOBJ
 o_hits:     .res NOBJ
 o_vis:      .res NOBJ           ; shown last step
 o_rr:       .res NOBJ           ; its depth row then
-.if .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU)
+.if .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO)
 dbg_n:      .res 2
 .endif
 .ifdef RACER_TURBO
