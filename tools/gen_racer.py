@@ -34,11 +34,10 @@ a PNG of each picture to look at.
   racer_spin.bin      the player's car turned for its spin: frames 1-8
                       (22.5 degrees each), a left and a right 64x64 4-bit
                       pattern each, from demos/art/racer_spin (racer_spin.py)
-  racer_panel.bin     the menu's panel, 192x128 in the car's bank: its top
-                      left corner and the piece right of it, 64x64 4-bit
-                      each (the rest is those mirrored)
-  racer_logo.bin      the menu's title, RACER, 128x32 in the car's bank: two
-                      64x32 4-bit patterns side by side
+  racer_panel.bin     the menu's panel, 192x128 in the car's bank, the title
+                      (RACER) drawn on it: six 64x64 4-bit patterns, the top
+                      row left to right, then the bottom row (the menu's
+                      lines are blitted onto it at run time)
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
 """
@@ -1033,11 +1032,15 @@ def main():
     open(os.path.join(out, "racer_car.bin"), "wb").write(car)
     pimg, corner, edge = panel()
     limg = logo()
-    left = [v for row in limg for v in row[:64]]
-    right = [v for row in limg for v in row[64:]]
-    open(os.path.join(out, "racer_logo.bin"), "wb").write(pack4(left, 7) + pack4(right, 7))
-    save_png(os.path.join(out, "racer_logo.png"), [[(112 + v if v else 0) for v in row] for row in limg], rgb)
-    open(os.path.join(out, "racer_panel.bin"), "wb").write(pack4(corner, 7) + pack4(edge, 7))
+    for y, row in enumerate(limg):                  # the title on the panel's top
+        for x, v in enumerate(row):
+            if v:
+                pimg[6 + y][32 + x] = v
+    pdata = bytearray()
+    for py in (0, 64):
+        for px in (0, 64, 128):
+            pdata += pack4([v for row in pimg[py:py + 64] for v in row[px:px + 64]], 7)
+    open(os.path.join(out, "racer_panel.bin"), "wb").write(pdata)
     save_png(os.path.join(out, "racer_panel.png"), [[(112 + v if v else 0) for v in row] for row in pimg], rgb)
     cimg = [[(112 + v if v else 0) for v in (l1[y * 64:(y + 1) * 64] + r1[y * 64:(y + 1) * 64])] +
             [0] * 8 + [(112 + v if v else 0) for v in (l0[y * 64:(y + 1) * 64] + l0[y * 64:(y + 1) * 64][::-1])]
