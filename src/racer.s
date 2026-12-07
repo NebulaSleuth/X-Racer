@@ -154,7 +154,7 @@ ROW_BOT  = 160                  ; the depth row at the bottom of the window
 SCUT     = 22                   ; no stripes above this depth row
 NREG     = 16                   ; regions at most
 MAXSPD   = 28 * 256             ; speed (km/h / 10), 8.8; the road goes by
-                                ; 2.5 units a frame for each (x25)
+                                ; 2.25 units a frame for each (x25)
 ZNEAR    = 380                  ; closer than this: passed
 ZFAR     = 8192                 ; further: too small to draw
 ZSPAWN   = 9000                 ; roadside objects appear this far ahead
@@ -1284,10 +1284,12 @@ track:
         bcc :+
         dex
 :       stx mA + 1
-        lda spdh                        ; the distance a frame: 2.5 speed
+        lda spdh                        ; the distance a frame: 2.25 speed
+        asl
         asl
         asl
         adc spdh
+        lsr
         lsr
         sta mB
         lda #0
@@ -2930,10 +2932,12 @@ rand:   lda seed                        ; an 8-bit LFSR
 :       sta seed
         rts
 
-; t1:t0 = 2.5 * Y:A (8.8): a speed's distance a frame, units.  Uses A, Y, t2.
+; t1:t0 = 2.25 * Y:A (8.8): a speed's distance a frame, units.  Uses A, Y, t2.
 x25:    sta t0
         sty t1
-        lsr t1                          ; / 2
+        lsr t1                          ; / 4
+        ror t0
+        lsr t1
         ror t0
         asl                             ; + * 2
         sta t2
@@ -3044,7 +3048,14 @@ physics:
         dec spdh
 @steer: lda spdh                        ; steering: faster at speed
         beq @push
+        lsr                             ; speed / 2 - speed / 16 + 1
+        sta t0
         lsr
+        lsr
+        lsr
+        eor #$FF
+        sec
+        adc t0
         clc
         adc #1
         sta t0
@@ -3093,7 +3104,7 @@ physics:
         sta platl
         lda #>-600
         sta plath
-@move:  lda spdl                        ; along the track: 2.5 speed
+@move:  lda spdl                        ; along the track: 2.25 speed
         ldy spdh
         jsr x25
         clc
@@ -3157,7 +3168,7 @@ new_game:
         lda #ST_PLAY
         sta state
         jsr reset_run
-        lda #25                         ; (a stage: about 20 s at the top)
+        lda #27                         ; (a stage: about 21 s at the top)
         sta tsec
         lda #<msg_go
         ldx #>msg_go
@@ -3286,7 +3297,7 @@ checkpoint:
         bne :+
         lda tsec
         clc
-        adc #15
+        adc #16
         cmp #100
         bcc :+
         lda #99
