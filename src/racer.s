@@ -153,7 +153,8 @@ ORDER   = (3 << VICX_ORDER_SPR) | (1 << VICX_ORDER_L0) | (2 << VICX_ORDER_L1)
 ROW_BOT  = 160                  ; the depth row at the bottom of the window
 SCUT     = 22                   ; no stripes above this depth row
 NREG     = 16                   ; regions at most
-MAXSPD   = 28 * 256             ; units a frame, 8.8
+MAXSPD   = 28 * 256             ; speed (km/h / 10), 8.8; the road goes by
+                                ; 2.5 units a frame for each (x25)
 ZNEAR    = 380                  ; closer than this: passed
 ZFAR     = 8192                 ; further: too small to draw
 ZSPAWN   = 9000                 ; roadside objects appear this far ahead
@@ -1283,7 +1284,11 @@ track:
         bcc :+
         dex
 :       stx mA + 1
-        lda spdh
+        lda spdh                        ; the distance a frame: 2.5 speed
+        asl
+        asl
+        adc spdh
+        lsr
         sta mB
         lda #0
         sta mB + 1
@@ -2925,6 +2930,25 @@ rand:   lda seed                        ; an 8-bit LFSR
 :       sta seed
         rts
 
+; t1:t0 = 2.5 * Y:A (8.8): a speed's distance a frame, units.  Uses A, Y, t2.
+x25:    sta t0
+        sty t1
+        lsr t1                          ; / 2
+        ror t0
+        asl                             ; + * 2
+        sta t2
+        tya
+        rol
+        tay
+        clc
+        lda t0
+        adc t2
+        sta t0
+        tya
+        adc t1
+        sta t1
+        rts
+
 ; --- the player ---------------------------------------------------------------------
 
 ; One frame: speed, steering, the push out of the curve, the place on the
@@ -3021,10 +3045,8 @@ physics:
 @steer: lda spdh                        ; steering: faster at speed
         beq @push
         lsr
-        lsr
-        lsr
         clc
-        adc #3
+        adc #1
         sta t0
         lda joy
         and #JOY_LEFT
@@ -3071,24 +3093,30 @@ physics:
         sta platl
         lda #>-600
         sta plath
-@move:  clc                             ; along the track
+@move:  lda spdl                        ; along the track: 2.5 speed
+        ldy spdh
+        jsr x25
+        clc
         lda posf
-        adc spdl
+        adc t0
         sta posf
         lda pos0
-        adc spdh
+        adc t1
         sta pos0
         bcc :+
         inc pos1
         bne :+
         inc pos2
 :       ldx #NRIV - 1                   ; the rivals
-:       clc
+:       lda o_spdl,x
+        ldy o_spdh,x
+        jsr x25
+        clc
         lda o_zf,x
-        adc o_spdl,x
+        adc t0
         sta o_zf,x
         lda o_z0,x
-        adc o_spdh,x
+        adc t1
         sta o_z0,x
         bcc :+
         inc o_z1,x
@@ -3129,7 +3157,7 @@ new_game:
         lda #ST_PLAY
         sta state
         jsr reset_run
-        lda #60
+        lda #25                         ; (a stage: about 20 s at the top)
         sta tsec
         lda #<msg_go
         ldx #>msg_go
@@ -3258,7 +3286,7 @@ checkpoint:
         bne :+
         lda tsec
         clc
-        adc #35
+        adc #15
         cmp #100
         bcc :+
         lda #99
