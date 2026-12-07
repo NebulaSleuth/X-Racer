@@ -95,8 +95,8 @@ LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 
 ; --- VRAM -------------------------------------------------------------------
 ROAD_TILES_V = $00000           ; 4-bit 8x8
-ROAD_MAP_V   = $01000           ; 256 x 32 entries
-SKY_TILES_V  = $05000           ; 8-bit 8x8
+ROAD_MAP_V   = $01400           ; 256 x 32 entries
+SKY_TILES_V  = $05400           ; 8-bit 8x8
 SKY_MAP_V    = $0B000           ; 64 x 32 entries
 FONT_V       = $0C000           ; 64 glyphs, 8x8 8-bit
 HUD_V        = $0D000           ; seven text patterns, 64x8 8-bit

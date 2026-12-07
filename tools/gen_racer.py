@@ -140,12 +140,26 @@ POSTS = [(40, 44, 58), (74, 80, 96), (116, 122, 138), (186, 192, 206), (255, 252
 TEXT_BG, TEXT_FG = (12, 14, 36), (255, 255, 255)
 
 
+# The stripes fade toward the horizon: on rows FADE_ROWS[k] and up the grass,
+# kerb and asphalt of the light and the dark copy are FADE[k] of the way
+# apart (both from their middle), indices 6 + 3 k on; the far lane is 15.
+FADE_ROWS = (80, 56, 36)
+FADE = (0.6, 0.35, 0.12)
+
+
 def road_colours(t):
     th = THEMES[t]
     light = [th["grass"][0], th["kerb"][0], th["asphalt"][0], th["lane"], th["edge"]]
     dark = [th["grass"][1], th["kerb"][1], th["asphalt"][1], th["asphalt"][1], th["edge"]]
-    pad = [(0, 0, 0)] * 10
-    return light + pad, dark + pad          # 15 each
+    for f in FADE:
+        for k in range(3):
+            mid = lerp(light[k], dark[k], 0.5)
+            light.append(lerp(mid, light[k], f))
+            dark.append(lerp(mid, dark[k], f))
+    light.append(th["lane"])
+    dark.append(lerp(th["asphalt"][1], th["lane"], 0.5))
+    assert len(light) == len(dark) == 15
+    return light, dark
 
 
 def sky_colours(t):
@@ -210,6 +224,11 @@ def road():
                 u = abs(x + (s + 0.5) / 4 - 512)
                 votes[road_role(u, rr)] += 1
             role = max(range(6), key=lambda k: (votes[k], k == LANE or k == EDGE))
+            lvl = sum(1 for fr in FADE_ROWS if rr < fr)
+            if lvl and role in (GRASS, KERB, ASPHALT):
+                role = 6 + 3 * (lvl - 1) + role - GRASS
+            elif lvl and role == LANE:
+                role = 15
             row.append(16 + role)
         rows.append(row)
     return rows
