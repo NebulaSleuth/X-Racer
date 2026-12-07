@@ -82,10 +82,10 @@ HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
 .if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU)
-LD_IN        = $4A80                ; (a test build is longer; it gets its
+LD_IN        = $4AB0                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
-LD_IN        = $4A00                ; the loader's buffer, above this program
+LD_IN        = $4A80                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
 .include "demo.inc"
@@ -113,6 +113,8 @@ OBJ_V        = $10000           ; two 2 KB slots an object, to $20000
 P_CAR0  = CAR_V / 32            ; going straight, left half
 P_CARL  = CAR_V / 32 + 64       ; turning left: left half
 P_CARR  = CAR_V / 32 + 128      ;               right half
+LOGO_V  = $0F800                ; the menu's title: two 64x32 4-bit, to $10000
+P_LOGO  = LOGO_V / 32
 
 ; --- C64 RAM (under BASIC; the program runs with $01 = $35) ------------------
 EXL0    = $A000                 ; entry tables, two buffers: scroll X low,
@@ -392,6 +394,7 @@ main:
         XRAM_TO_VRAM SKY_TILES, SKY_TILES_V, SKY_TILES_LEN
         XRAM_TO_VRAM SKY_MAP, SKY_MAP_V, SKY_MAP_LEN
         XRAM_TO_VRAM CAR, CAR_V, CAR_LEN
+        XRAM_TO_VRAM LOGO, LOGO_V, LOGO_LEN
         XRAM_TO_VRAM PAL, VICX_PALETTE + 16 * 4, 960
         SET_PAL HUD_BG, 12, 14, 36
         SET_PAL HUD_FG, 255, 255, 255
@@ -4818,7 +4821,8 @@ menu_text:
 
 ; The text sprites where the game (A = 0) or the menu (1) has them, in both
 ; sprite tables.
-layout: pha
+layout: sta t3
+        pha
         ldx #6                          ; (the text redrawn quickly)
         stx hfast
         ldx #NTEXT * 8 - 1              ; the lines moved start blank (not
@@ -4853,6 +4857,25 @@ layout: pha
         sta SPRTAB1 + VICX_S_YL,y
         dec t2
         bpl @sp
+        ldx #15                         ; the message's two entries: the
+        lda t3                          ; title's picture in the menu, the
+        beq @msg                        ; text in a game
+:       lda logo_spr,x
+        sta SPRTAB0 + S_MSG * 8,x
+        sta SPRTAB1 + S_MSG * 8,x
+        dex
+        bpl :-
+        rts
+@msg:   lda txt_spr + S_MSG * 8,x
+        sta SPRTAB0 + S_MSG * 8,x
+        sta SPRTAB1 + S_MSG * 8,x
+        dex
+        bpl @msg
+        lda #VICX_S_8BIT | VICX_S_DOUBLE
+        sta SPRTAB0 + S_MSG * 8 + VICX_S_ATTR
+        sta SPRTAB0 + (S_MSG + 1) * 8 + VICX_S_ATTR
+        sta SPRTAB1 + S_MSG * 8 + VICX_S_ATTR
+        sta SPRTAB1 + (S_MSG + 1) * 8 + VICX_S_ATTR
         rts
 
 ; The panel's entries into both tables (off), and the music at full volume.
@@ -5269,7 +5292,7 @@ lay_x:      .byte <8, <160, <8, <312,           <160, <160, <160, <160
 lay_xh:     .byte (>8) | VICX_SW_64 | VICX_SH_8, (>160) | VICX_SW_64 | VICX_SH_8
             .byte (>8) | VICX_SW_64 | VICX_SH_8, (>312) | VICX_SW_64 | VICX_SH_8
             .byte VICX_SW_64 | VICX_SH_8, VICX_SW_64 | VICX_SH_8, VICX_SW_64 | VICX_SH_8, VICX_SW_64 | VICX_SH_8
-lay_y:      .byte 6, 6, 22, 22,                 102, 118, 134, 150
+lay_y:      .byte 6, 6, 22, 22,                 106, 121, 136, 151
 ; the music's volume: vtab[volume * 16 + n] = n * volume / 9
 vtab:
   .repeat 10, V
@@ -5284,6 +5307,14 @@ vtab:
         .word pat
         .byte 7, 0
 .endmacro
+; the title's picture, centred over the panel (bank 7, 4-bit)
+logo_spr:
+        .byte <128, VICX_SW_64 | VICX_SH_32, 64, VICX_S_ON
+        .word P_LOGO
+        .byte 7, 0
+        .byte <192, VICX_SW_64 | VICX_SH_32, 64, VICX_S_ON
+        .word P_LOGO + 1024 / 32
+        .byte 7, 0
 panel_tab:
         PANEL_SP 96, 58, P_CARL, 0
         PANEL_SP 160, 58, P_CARR, 0

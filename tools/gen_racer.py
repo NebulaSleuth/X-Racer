@@ -37,6 +37,8 @@ a PNG of each picture to look at.
   racer_panel.bin     the menu's panel, 192x128 in the car's bank: its top
                       left corner and the piece right of it, 64x64 4-bit
                       each (the rest is those mirrored)
+  racer_logo.bin      the menu's title, RACER, 128x32 in the car's bank: two
+                      64x32 4-bit patterns side by side
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
 """
@@ -859,6 +861,52 @@ def panel():
     return img, corner, edge
 
 
+LOGO_FONT = {
+    "R": ["11110", "11011", "11011", "11110", "11011", "11011", "11011"],
+    "A": ["01110", "11011", "11011", "11111", "11011", "11011", "11011"],
+    "C": ["01111", "11000", "11000", "11000", "11000", "11000", "01111"],
+    "E": ["11111", "11000", "11000", "11110", "11000", "11000", "11111"],
+}
+
+
+def logo(text="RACER"):
+    """The menu's title, 128 x 32: bold letters of 4 x 4 cells, slanted,
+    chrome above a red stripe and teal below, outlined, with a shadow."""
+    w, h, cell, gap = 128, 32, 4, 4
+    lw = 5 * cell
+    th = 7 * cell                                   # 28 rows
+    total = len(text) * lw + (len(text) - 1) * gap + th // 4
+    x0, y0 = (w - total) // 2, 1
+    shade = [WHT] * 4 + [CHR] * 5 + [GREY] * 3 + [REDL] * 2 + [RED] * 2 + [B4] * 3 + [B3] * 4 + [B2] * 5
+    img = [[0] * w for _ in range(h)]
+    for y in range(th):
+        slant = (th - 1 - y) // 4
+        for x in range(w):
+            lx = x - x0 - slant
+            if lx < 0:
+                continue
+            k, r = divmod(lx, lw + gap)
+            if k >= len(text) or r >= lw:
+                continue
+            if LOGO_FONT[text[k]][y // cell][r // cell] == "1":
+                img[y0 + y][x] = shade[y]
+    out = [row[:] for row in img]
+    for y in range(h):                              # shadow, then the outline
+        for x in range(w):
+            if not img[y][x] and x > 0 and y > 0 and img[y - 1][x - 1]:
+                out[y][x] = O
+    for y in range(h):
+        for x in range(w):
+            if out[y][x]:
+                continue
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                xx, yy = x + dx, y + dy
+                if 0 <= xx < w and 0 <= yy < h and img[yy][xx]:
+                    out[y][x] = O
+                    break
+    return out
+
+
 def spin_frames(out):
     """Write racer_spin.bin from the spin's pictures (demos/art/racer_spin,
     racer_spin.py) and return each frame's double-width flag."""
@@ -984,6 +1032,11 @@ def main():
         car += pack4(half, 7)
     open(os.path.join(out, "racer_car.bin"), "wb").write(car)
     pimg, corner, edge = panel()
+    limg = logo()
+    left = [v for row in limg for v in row[:64]]
+    right = [v for row in limg for v in row[64:]]
+    open(os.path.join(out, "racer_logo.bin"), "wb").write(pack4(left, 7) + pack4(right, 7))
+    save_png(os.path.join(out, "racer_logo.png"), [[(112 + v if v else 0) for v in row] for row in limg], rgb)
     open(os.path.join(out, "racer_panel.bin"), "wb").write(pack4(corner, 7) + pack4(edge, 7))
     save_png(os.path.join(out, "racer_panel.png"), [[(112 + v if v else 0) for v in row] for row in pimg], rgb)
     cimg = [[(112 + v if v else 0) for v in (l1[y * 64:(y + 1) * 64] + r1[y * 64:(y + 1) * 64])] +
