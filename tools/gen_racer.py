@@ -41,6 +41,7 @@ a PNG of each picture to look at.
   racer_panel2.bin    the same panel without the title (the INFORMATION pages)
   racer_wx.bin        the falling weather: rain, then snow, light, medium and
                       heavy, 64x64 4-bit each
+  racer_bolt.bin      lightning's bolt, 16x64 4-bit
   racer_flash.bin     lightning: the night stage's colours 16-111 lit up
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
@@ -958,6 +959,42 @@ def logo(text="RACER"):
     return out
 
 
+def bolt():
+    """A lightning bolt, 16x64 in the car's bank (shown at double width):
+    a jagged white core in zigzag strokes with a pale glow, from the
+    clouds down, and a thinner branch off to one side.  Fixed seed."""
+    rnd = random.Random(1888)
+    img = [[0] * 16 for _ in range(64)]
+
+    def put(x, y, glow):
+        img[y][x] = WHT
+        for gx in ((x - 1, x + 1) if glow else (x + 1,)):
+            if 0 <= gx < 16 and img[y][gx] == 0:
+                img[y][gx] = GLL
+
+    def path(x, y, y1, d, lo, hi, glow):
+        while y < y1:
+            n = rnd.randrange(4, 11)                # a stroke: n rows one way
+            for _ in range(n):
+                if y >= y1:
+                    break
+                nx = max(lo, min(hi, x + d)) if rnd.random() < 0.45 else x
+                put(x, y, glow)
+                if nx != x:
+                    put(nx, y, glow)                # (joined, no gaps)
+                x, y = nx, y + 1
+            d = -d if rnd.random() < 0.8 else d
+            if x <= lo:
+                d = 1
+            if x >= hi:
+                d = -1
+        return x
+    x = path(6, 0, 26, 1, 2, 13, True)
+    path(x, 26, 64, -1, 2, 13, True)
+    path(x, 26, 46, -1 if x > 7 else 1, 1, 14, False)     # the branch
+    return img
+
+
 def weather():
     """Six 64x64 patterns in the car's bank for the falling weather: rain
     light, medium and heavy, then snow the same.  Rain: thin streaks of 7-12
@@ -1115,6 +1152,8 @@ def main():
     for half in (l0, l1, r1):
         car += pack4(half, 7)
     open(os.path.join(out, "racer_car.bin"), "wb").write(car)
+    open(os.path.join(out, "racer_bolt.bin"), "wb").write(
+        pack4([v for row in bolt() for v in row], 7))
     open(os.path.join(out, "racer_wx.bin"), "wb").write(
         b"".join(pack4([v for row in img for v in row], 7) for img in weather()))
     pimg, corner, edge = panel()

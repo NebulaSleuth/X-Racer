@@ -117,6 +117,8 @@ P_CARL  = CAR_V / 32 + 64       ; turning left: left half
 P_CARR  = CAR_V / 32 + 128      ;               right half
 FONT4_V = $0F800                ; the menu's font: 64 glyphs, 8x8 4-bit, to $10000
 WX_V    = FONT4_V               ; in a game: the falling weather's pattern
+BOLT_V  = $0DE00                ; lightning's bolt, 16x64 4-bit (after the HUD)
+P_BOLT  = BOLT_V / 32
 P_WX    = WX_V / 32
 FONTX   = $1F0000               ; (XRAM) the font's copy, for the menu again
 PANEL_V = $1D000                ; the menu's panel: objects 13-15's slots
@@ -149,7 +151,8 @@ S_CAR   = 13                    ; and 14: the player's car
 S_OBJ   = 15                    ; objects, nearest first
 NOBJ    = 16
 NRIV    = 5                     ; objects 0-4 are the rival cars
-NSPR    = S_OBJ + NOBJ          ; 31
+S_BOLT  = S_OBJ + NOBJ          ; 31: lightning's bolt (last: behind all)
+NSPR    = S_BOLT + 1            ; 32
 
 G_PLAYER = %0001
 G_CAR    = %0010
@@ -3750,31 +3753,7 @@ sticks:
         sta t2
         lda #0
         sta $DC02
-        sta wkeys                       ; the weather test keys 1-4:
-        lda t2                          ; 1 col 7 bit 0, 2 col 7 bit 3,
-        and #$01                        ; 3 col 1 bit 0, 4 col 1 bit 3
-        beq :+
-        lda #1
-        sta wkeys
-:       lda t2
-        and #$08
-        beq :+
-        lda wkeys
-        ora #2
-        sta wkeys
-:       lda t0
-        and #$01
-        beq :+
-        lda wkeys
-        ora #4
-        sta wkeys
-:       lda t0
-        and #$08
-        beq :+
-        lda wkeys
-        ora #8
-        sta wkeys
-:
+        jsr wx_keyrd                    ; (the weather's test keys)
 .ifndef RACER_PLAY
         lda t0
         and #$02
@@ -5457,6 +5436,7 @@ layout: cmp #0
 ; character ROM's copy, CHARS: white on the panel's ground, through LD_IN,
 ; free once the data is loaded), and the music at full volume.
 menu_init:
+        XRAM_TO_VRAM BOLT, BOLT_V, BOLT_LEN     ; (and lightning's bolt)
         ldx #6 * 8 - 1
 :       lda panel_tab,x
         sta SPRTAB0 + S_PANEL * 8,x
@@ -5546,7 +5526,9 @@ panel_show:
 
 ; The panel on in this step's table while the menu shows, else off.
 panel_vis:
-        lda #0
+        lda #0                          ; the bolt off (lightning: on)
+        ldy #S_BOLT * 8 + VICX_S_YH
+        sta (spt),y
         ldx state
         cpx #ST_DEMO
         bne :+
@@ -5623,8 +5605,9 @@ wx_load:
 wx_pos: ldx #5
 :       lda wx0,x
         sta wxl,x
-        lda wxh0,x
+        lda #0
         sta wxh,x
+        sta wfl,x
         lda wy0,x
         sta wyl,x
         lda #0
@@ -5632,6 +5615,34 @@ wx_pos: ldx #5
         dex
         bpl :-
         rts
+
+; The test keys from sticks' looks (t0 column 1, t2 column 7), A = 0.
+wx_keyrd:
+        sta wkeys                       ; the weather test keys 1-4:
+        lda t2                          ; 1 col 7 bit 0, 2 col 7 bit 3,
+        and #$01                        ; 3 col 1 bit 0, 4 col 1 bit 3
+        beq :+
+        lda #1
+        sta wkeys
+:       lda t2
+        and #$08
+        beq :+
+        lda wkeys
+        ora #2
+        sta wkeys
+:       lda t0
+        and #$01
+        beq :+
+        lda wkeys
+        ora #4
+        sta wkeys
+:       lda t0
+        and #$08
+        beq :+
+        lda wkeys
+        ora #8
+        sta wkeys
+:       rts
 
 ; Test keys in a game (for trying the weather): 1 none, 2 rain, 3 snow
 ; (again: light, medium, heavy in turn), 4 lightning (the night stage).
@@ -5688,8 +5699,16 @@ lt_r:   rts
 :       lda lflash
         beq @new
         dec lflash
+        beq @out
+        jsr bolt_on                     ; 5 steps the bolt, and from the
+        lda lflash                      ; third, 2 steps the flash
+        cmp #2
         bne lt_r
-        lda #<(PAL + 3 * 960)           ; out: the stage's own colours
+        lda #<FLASH
+        ldx #>FLASH
+        ldy #^FLASH
+        jmp pal_src
+@out:   lda #<(PAL + 3 * 960)           ; out: the stage's own colours
         ldx #>(PAL + 3 * 960)
         ldy #^(PAL + 3 * 960)
         jmp pal_src
@@ -5704,13 +5723,64 @@ lt_r:   rts
 :       jsr rand
         cmp #3
         bcs lt_r
-@hit:
-        lda #2
+@hit:   lda #5
         sta lflash
-        lda #<FLASH
-        ldx #>FLASH
-        ldy #^FLASH
-        ; falls into pal_src
+        jsr vrand                       ; where: x 40-295, either way round
+        sta bolt_x
+        jsr vrand
+        and #VICX_S_FLIPX
+        sta bolt_f
+        ; falls into bolt_on
+
+; The bolt in this step's table, its foot 20 lines over the horizon
+; (HORIZON - skyv on the window).
+bolt_on:
+        ldy #S_BOLT * 8
+        clc
+        lda bolt_x
+        adc #40
+        sta (spt),y
+        iny
+        lda #0
+        adc #0
+        ora #VICX_SW_16 | VICX_SH_64
+        ora bolt_f
+        sta (spt),y
+        iny
+        sec
+        lda #<(HORIZON - 84)
+        sbc skyv
+        sta (spt),y
+        iny
+        lda #>(HORIZON - 84)
+        sbc skyv + 1
+        and #3
+        ora #VICX_S_ON
+        sta (spt),y
+        iny
+        lda #<P_BOLT
+        sta (spt),y
+        iny
+        lda #>P_BOLT
+        sta (spt),y
+        iny
+        lda #7 | VICX_S_DOUBLE
+        sta (spt),y
+        iny
+        lda #0
+        sta (spt),y
+        rts
+
+; The weather's own dice (not the game's: only to look at).
+vrand:  lda vseed
+        bne :+
+        lda #$5A
+:       asl
+        bcc :+
+        eor #$1D
+:       sta vseed
+        rts
+
 ; The stage colours (16-111) from XRAM Y:X:A, by descriptor 0.
 pal_src:
         sta t0
@@ -5739,12 +5809,15 @@ weather_spr:
 :       ldx #5
 @one:   lda dt
         sta wcnt
-@fr:    lda wkind                       ; down: rain 7, 9 or 11 by level,
-        cmp #2                          ; snow 2
-        lda #2
+@fr:    ldy wcol,x                      ; down, by column (each its own):
+        lda wkind                       ; snow 2, 1 or 3; rain 7, 9 or 11
+        cmp #2                          ; by level, and 0, +2 or -1
+        lda wsd,y
         bcs :+
+        lda wcd,y
         ldy wlevel
-        lda wx_rspd,y
+        clc
+        adc wx_rspd,y
 :       clc
         adc wyl,x
         sta wyl,x
@@ -5776,19 +5849,33 @@ weather_spr:
         adc t1
         and #1                          ; (x mod 512)
         sta wxh,x
-@wrap:  lda wyh,x                       ; past 288: from the top
-        beq :+
-        lda wyl,x
+@wrap:  lda wyh,x                       ; past 288: from the top, at a
+        beq :+                          ; new place in its column (up to 31
+        lda wyl,x                       ; across) and either way round
         cmp #<(288 - 256)
         bcc :+
         sbc #<(288 - 256)
         sta wyl,x
         lda #0
         sta wyh,x
+        jsr vrand
+        and #31
+        ldy wcol,x
+        clc
+        adc wcb,y
+        sta wxl,x
+        lda #0
+        sta wxh,x
+        jsr vrand
+        and #VICX_S_FLIPX | VICX_S_FLIPY
+        sta wfl,x
 :       dec wcnt
-        bne @fr
-        dex
-        bpl @one
+        beq :+
+        jmp @fr
+:       dex
+        bmi :+
+        jmp @one
+:
         ; into the table: entries S_PANEL on
         ldx #5
 @ent:   txa
@@ -5803,7 +5890,7 @@ weather_spr:
         lda wxh,x
         and #1
         ora #VICX_SW_64 | VICX_SH_64
-        ora wx_flip,x
+        ora wfl,x
         sta (spt),y
         iny
         lda wyl,x
@@ -6122,10 +6209,12 @@ wx_stage: .byte 1, 0, 2, 1                  ; weather by stage: 1 rain, 2 snow
 wx_chance: .byte 90, 0, 192, 154            ; its chance in 256 (35%, -, 75%, 60%)
 wx_kind0: .byte 0, 3                        ; rain's patterns from 0, snow's from 3
 wx_rspd:  .byte 7, 9, 11                    ; rain's fall a frame, light to heavy
-wx0:      .byte 0, 128, <256, 0, 128, <256  ; where the six start: a checkerboard
-wy0:      .byte 0, 68, 0, 136, 204, 136     ; of three columns 128 wide
-wxh0:     .byte 0, 0, 1, 0, 0, 1
-wx_flip:  .byte 0, VICX_S_FLIPX | VICX_S_FLIPY, 0, VICX_S_FLIPX | VICX_S_FLIPY, 0, VICX_S_FLIPX | VICX_S_FLIPY
+wcol:     .byte 0, 1, 2, 0, 1, 2            ; the six: three columns of two,
+wcb:      .byte 0, 112, 224                 ; 144 lines apart; each column's left
+wx0:      .byte 16, 128, 240, 16, 128, 240  ; (and up to 31 more); where they start
+wy0:      .byte 0, 40, 96, 144, 184, 240
+wsd:      .byte 2, 1, 3                     ; snow's fall a frame, by column
+wcd:      .byte 0, 2, <-1                   ; rain's, more than its level's
 lane_hi: .byte >-LANE, 0, >LANE, >370
 buf_exl: .byte >EXL0, >EXL1
 buf_exh: .byte >EXH0, >EXH1
@@ -6386,6 +6475,10 @@ lflash:     .res 1              ; steps of lightning left
 lforce:     .res 1              ; the test key 4: lightning now
 wkeys:      .res 1              ; the test keys 1-4 down (bits 0-3)
 wk_was:     .res 1              ; and the last look
+wfl:        .res 6              ; the six's flips
+vseed:      .res 1              ; the weather's dice
+bolt_x:     .res 1              ; the bolt: x - 40
+bolt_f:     .res 1              ; and its flip
 haz_z:      .res 3              ; where the next hazard lies
 onmax:      .res 1              ; objects in use: OMENU behind the menu, else NOBJ
 panel_ok:   .res 1              ; the panel is in its slots
