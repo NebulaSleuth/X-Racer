@@ -6141,8 +6141,9 @@ drop_move:
 NOS_N0  = 3
 NOS_MAX = 5
 NOS_T   = 150                   ; frames a burn (3 s on PAL)
-NOS_TOP = 36                    ; its top speed (360 km/h)
-NOS_ACC = 40                    ; its pull, 256ths a frame
+NOS_TOP = 44                    ; its top speed (440 km/h)
+NOS_ACC = 96                    ; its pull, 256ths a frame (+ a kick
+NOS_KICK = 3                    ; of this at once)
 NOS_EASE = 24                   ; after it: back to MAXSPD by this a frame
 NOS_TAP = 12                    ; frames between a release and the press
 LC_V    = 6                     ; a lane change: units a frame across
@@ -6401,6 +6402,10 @@ nos_step:
         dec nos_n
         lda #NOS_T
         sta nos_t
+        lda spdh                        ; the kick
+        clc
+        adc #NOS_KICK
+        sta spdh
         lda #<msg_nos
         ldx #>msg_nos
         jmp message
