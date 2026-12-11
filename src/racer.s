@@ -62,6 +62,9 @@
 ;   RACER_STAGE=n   a game from stage n (0-3), its colours
 ;   RACER_DRY       no weather
 ;   RACER_TUP=n     with RACER_PLAY: the clock n s at most (TIME UP, the best score)
+;   RACER_MP=n      with RACER_PLAY: a race of n cars (2-4), the rest bots
+;   RACER_LAPS=n    a race's laps (2); RACER_SUM=t: the cars' checksum at tick t
+;                   is the exit code (-debugcart)
 ;   RACER_DET       with RACER_PLAY: no autopilot steering (the same sticks
 ;                   each tick: PAL and NTSC, a game and its ghost, must agree)
 ;   RACER_GHOST     with RACER_TUP: a game again at once after a best (its ghost);
@@ -109,6 +112,7 @@ LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .assert <blk_g = 0 && <blk_run = 0 && <blk_g2 = 0 && <blk_run2 = 0 && <blk_g4 = 0 && <blk_run4 = 0, error, "the block tables are not on pages"
 .import __BSS_RUN__, __BSS_SIZE__
 .import __WXCODE_LOAD__, __WXCODE_RUN__, __WXCODE_SIZE__
+.import __MPCODE_LOAD__, __MPCODE_RUN__, __MPCODE_SIZE__
 
 ; --- VRAM -------------------------------------------------------------------
 ROAD_TILES_V = $00000           ; 4-bit 8x8
@@ -203,6 +207,12 @@ ZHIT     = 900                  ; closer than this: can collide
 LANE     = 170                  ; lanes at -170, 0, 170 (the asphalt ends at 256)
 HORIZON  = 200                  ; the sky picture's horizon row
 MAXLOAD  = 4                    ; pattern copies a step
+MAXCAR   = 4                    ; a race's cars at most
+.ifdef RACER_LAPS
+RACE_LAPS = RACER_LAPS
+.else
+RACE_LAPS = 2
+.endif
 
 ST_DEMO  = 0
 ST_PLAY  = 1
@@ -300,6 +310,24 @@ eidx    = $45                   ; (IRQ) the next entry
 
 .code
 main:
+        lda #<__MPCODE_LOAD__           ; the multiplayer code to $9400
+        sta ptr
+        lda #>__MPCODE_LOAD__
+        sta ptr + 1
+        lda #<__MPCODE_RUN__
+        sta spt
+        lda #>__MPCODE_RUN__
+        sta spt + 1
+        ldx #>(__MPCODE_SIZE__ + 255)
+        ldy #0
+:       lda (ptr),y
+        sta (spt),y
+        iny
+        bne :-
+        inc ptr + 1
+        inc spt + 1
+        dex
+        bne :-
         lda #<__WXCODE_LOAD__           ; the weather's code to $B200 (before
         sta ptr                         ; the loader's buffer takes its place
         lda #>__WXCODE_LOAD__           ; in RAM)
@@ -548,7 +576,13 @@ main:
         sta e_steps
         jsr new_demo
 .ifdef RACER_PLAY
+  .ifdef RACER_MP
+        lda #RACER_MP                   ; (test: a race of n, bots in the rest)
+        ldx #0
+        jsr mp_new
+  .else
         jsr new_game
+  .endif
 .endif
         jsr first_step
         jsr turbo_on
@@ -612,7 +646,7 @@ t_frz:  jmp t_frz
         beq q_frz
 :       txa
         pha
-        jsr physics
+        jsr tick_one                    ; (physics; a race: every car's)
         pla
         tax
         dex
@@ -1373,9 +1407,14 @@ music:  lda state
 
 ; --- the track ------------------------------------------------------------------
 
-; The segment the car is on (si), the push out of the curves, the sky's
-; scroll.
-track:
+; The sky's scroll by the curve (cent_calc's mR), a frame at a time.
+track:  jsr cent_calc
+        jmp track_sky
+
+; The segment the car is on (si), the push out of the curves (cent; mR:
+; curve * the distance a frame).  Each tick (physics), for the car in
+; play, and each step (track).
+cent_calc:
         lda pos1                        ; the 1 KB block in the lap
         lsr
         lsr
@@ -1439,6 +1478,8 @@ track:
         sta cent + 1
         lda t0
         sta cent
+        rts
+track_sky:
         ; the sky: scroll X += curve * speed / 8 a frame (8.8, 16.8 total)
         ldx dt
 :       lda mR
@@ -3085,6 +3126,7 @@ x25:    sta t0
 ; One frame: speed, steering, the push out of the curve, the place on the
 ; track; the rival cars drive on.
 physics:
+        jsr cent_calc                   ; (the curve's push: this tick's)
 .ifdef RACER_SPIN
         inc dbg_n                       ; test: a spin every 150 frames,
         lda dbg_n                       ; each the other way
@@ -3286,7 +3328,9 @@ physics:
         inc pos1
         bne :+
         inc pos2
-:       ldx #NRIV - 1                   ; the rivals
+:       lda mp                          ; (a race: the world in mp_world)
+        bne phy_tx
+        ldx #NRIV - 1                   ; the rivals
 :       lda o_spdl,x
         ldy o_spdh,x
         jsr x25
@@ -3304,7 +3348,7 @@ physics:
 :       dex
         bpl :--
         jsr traffic                     ; (lane changes)
-        jsr tick_x                      ; (jumps, checkpoints, objects, hits, ghost)
+phy_tx: jsr tick_x                      ; (jumps, checkpoints, objects, hits, ghost)
         lda hit_t
         beq :+
         dec hit_t
@@ -3329,6 +3373,7 @@ physics:
 new_demo:
         lda #ST_DEMO
         sta state
+        jsr mp_off
         jsr reset_run
         lda #$FF                        ; (a stick held from before: not new)
         sta mprev
@@ -3459,7 +3504,10 @@ reset_run:
 ; A new lap quarter: CHECKPOINT, time, and the next stage's colours.
 checkpoint:
         sta stage
-        lda state                       ; (in a game: more time, CHECKPOINT;
+        ldx mp                          ; (a race: mp_cp)
+        beq :+
+        jmp mp_cp
+:       lda state                       ; (in a game: more time, CHECKPOINT;
         cmp #ST_PLAY                    ; the demo keeps its title)
         bne @fade
         jsr cp_time                     ; (less time each checkpoint; a nitro
@@ -4557,7 +4605,7 @@ car_sprite:
         sta (spt),y
         ldy #(S_CAR + 1) * 8 + VICX_S_YH
         sta (spt),y
-        lda #7
+        lda cbank                       ; (its colours: a race's slot's)
         ldy #S_CAR * 8 + VICX_S_ATTR
         sta (spt),y
         ldy #(S_CAR + 1) * 8 + VICX_S_ATTR
@@ -4629,7 +4677,8 @@ car_sprite:
         stx spin_req
 :       lda spin_dbl,x
         beq @sp1
-        lda #7 | VICX_S_DOUBLE          ; a long view: 128 pixels a half
+        lda cbank                       ; a long view: 128 pixels a half
+        ora #VICX_S_DOUBLE
         ldy #S_CAR * 8 + VICX_S_ATTR
         sta (spt),y
         ldy #(S_CAR + 1) * 8 + VICX_S_ATTR
@@ -4873,6 +4922,9 @@ tick_x: jsr jump
         cmp stage
         beq :+
         jsr checkpoint
+:       lda mp                          ; (a race: this car's hits, mp_tick
+        beq :+                          ; the rest)
+        jmp mp_hits
 :       jsr spawn
         jsr hz_spawn
         jsr tick_obj
@@ -4990,6 +5042,7 @@ GH_MAX  = 1024
 ; Before a game: its dice (seed) from the ghost's game when there is a
 ; ghost from this stage (the same traffic and weather), else anew.
 gh_seed:
+        jsr mp_off                      ; (a game alone)
         jsr gh_ok
         bcc :+
         lda gh_sd
@@ -5110,7 +5163,10 @@ gh_rec: lda rec_n + 1
 ; Each step (objects): the ghost's object at its place now, 410 units on
 ; from its camera (where its car was), between two places by the tick.
 ghost_upd:
-        lda gh_on
+        lda mp                          ; (a race: the other cars)
+        beq :+
+        jmp mp_draw
+:       lda gh_on
         bne :+
         rts
 :       lda gt + 1                      ; i = gt / 16
@@ -5240,6 +5296,848 @@ ghost_upd:
         sta o_flip + GH
         sta o_zf + GH
         rts
+
+.segment "HICODE"
+
+.segment "MPCODE"
+; --- the race: 2-4 players ---------------------------------------------------------
+; (This code runs at $9400: MPCODE, copied there at the start.)
+
+; A tick: the car's physics, or in a race every car's.
+; A race: 2-4 cars on one course, each machine showing its own (lcar).
+; Every machine runs every car, the same way (the game's dice, the same
+; sticks at the same ticks): each car's state is a record in cars, swapped
+; into the variables the single-player code uses (swap_in, swap_out), so
+; physics runs once per car per tick unchanged; then the world's tick
+; (mp_world: the traffic, the objects placed ahead of the leader and gone
+; behind the last car), the cars against each other (mp_bumps) and the
+; finish (mp_finish).  Laps: RACE_LAPS, the first over the line wins.
+; Dry: the weather's dice are per checkpoint in a game; not in a race yet.
+JOY_NOS = $20                   ; (the stick byte's bit 5: N, nitro)
+R_POS0  = 1                     ; a record's bytes (mzp's order, then car_v)
+R_POS1  = 2
+R_POS2  = 3
+R_SPDH  = 5
+R_PLATL = 6
+R_PLATH = 7
+R_HIT   = CVZ + hit_t - car_v
+
+; A tick: the car's physics, or in a race every car's.
+tick_one:
+        lda mp
+        bne mp_tick
+        jmp physics
+
+mp_tick:
+        lda joy                         ; this machine's stick (its car is in
+        sta ljoy                        ; the variables between ticks)
+        lda #$EF                        ; N: nitro
+        jsr krow
+        and #$80
+        beq :+
+        lda ljoy
+        ora #JOY_NOS
+        sta ljoy
+:       ldx #0                          ; every car's stick
+:       jsr mp_input
+        inx
+        cpx ncars
+        bne :-
+        ldx #0
+@c:     stx mcur
+        jsr swap_in
+        ldx mcur
+        lda minp,x
+        ldy fin,x                       ; (over the line: coasting)
+        beq :+
+        lda #0
+:       sta joy
+        jsr mp_nos
+        jsr physics
+        lda #99                         ; (no clock in a race)
+        sta tsec
+        ldx mcur
+        jsr swap_out
+        ldx mcur
+        inx
+        cpx ncars
+        bne @c
+        jsr mp_world
+        jsr mp_bumps
+        jsr mp_finish
+        inc gt
+        bne :+
+        inc gt + 1
+:
+.ifdef RACER_SUM
+        lda gt                          ; (test: at tick RACER_SUM the cars'
+        cmp #<RACER_SUM                 ; checksum is the exit code)
+        bne :++
+        lda gt + 1
+        cmp #>RACER_SUM
+        bne :++
+        lda #0
+        ldx #MAXCAR * CVN - 1
+:       eor cars,x
+        clc
+        adc #1
+        dex
+        bpl :-
+        sta sumv
+        sta $D7FF
+:
+.endif
+        ldx lcar                        ; (this machine's car back)
+        jmp swap_in
+
+; Car X's stick this tick (minp): this machine's, or a bot's (a car with
+; no player: full speed, kept in its lane).
+mp_input:
+        cpx lcar
+        bne @bot
+        lda ljoy
+        sta minp,x
+        rts
+@bot:   ldy car_ofs,x
+        sec                             ; across - its lane
+        lda cars + R_PLATL,y
+        sbc bot_l,x
+        sta mk
+        lda cars + R_PLATH,y
+        sbc bot_h,x
+        bmi @neg
+        bne @left
+        lda mk
+        cmp #12
+        bcc @put
+@left:  lda #JOY_FIRE | JOY_LEFT
+        bne @set
+@neg:   cmp #$FF
+        bne @right
+        lda mk
+        cmp #<-12
+        bcs @put
+@right: lda #JOY_FIRE | JOY_RIGHT
+        bne @set
+@put:   lda #JOY_FIRE
+@set:   sta minp,x
+        rts
+
+; Car X's record into the variables, and back (X: the car; uses A, X, Y).
+swap_in:
+        lda car_ofs,x
+        tax
+        ldy #0
+@z:     sty msw
+        lda mzp,y
+        tay
+        lda cars,x
+        sta a:0,y
+        inx
+        ldy msw
+        iny
+        cpy #CVZ
+        bne @z
+        ldy #0
+:       lda cars,x
+        sta car_v,y
+        inx
+        iny
+        cpy #CVN - CVZ
+        bne :-
+        rts
+swap_out:
+        lda car_ofs,x
+        tax
+        ldy #0
+@z:     sty msw
+        lda mzp,y
+        tay
+        lda a:0,y
+        sta cars,x
+        inx
+        ldy msw
+        iny
+        cpy #CVZ
+        bne @z
+        ldy #0
+:       lda car_v,y
+        sta cars,x
+        inx
+        iny
+        cpy #CVN - CVZ
+        bne :-
+        rts
+
+; Nitro by the tick for the car in play: N (the stick's bit 5) or a
+; double tap of fire, in ticks.
+mp_nos: lda tap_t
+        beq :+
+        dec tap_t
+:       lda joy
+        and #JOY_NOS
+        bne @go
+        lda joy
+        and #JOY_FIRE
+        tax
+        eor f_was
+        beq @r
+        stx f_was
+        txa
+        beq @rel
+        lda tap_t
+        beq @r
+        lda #0
+        sta tap_t
+        beq @go
+@rel:   lda spdh
+        cmp #8
+        bcc @r
+        lda #NOS_TAP
+        sta tap_t
+@r:     rts
+@go:    lda nos_n
+        beq @r
+        lda nos_t
+        bne @r
+        lda crash
+        bne @r
+        lda hit_t
+        cmp #20
+        bcs @r
+        dec nos_n
+        lda #NOS_T
+        sta nos_t
+        lda mcur
+        cmp lcar
+        bne @r
+        lda #<msg_nos
+        ldx #>msg_nos
+        jmp message
+
+; A checkpoint in a race (stage set): a nitro charge; for this machine's
+; car the colours' fade, and LAP n at the line.
+mp_cp:  lda nos_n
+        cmp #NOS_MAX
+        bcs :+
+        inc nos_n
+:       lda mcur
+        cmp lcar
+        bne @r
+        lda #16
+        sta fade_t
+        lda stage
+        sec
+        sbc #1
+        and #3
+        sta fade_s
+        lda stage
+        bne @r
+        ldy #15                         ; LAP n
+:       lda msg_lap,y
+        sta msg_buf,y
+        dey
+        bpl :-
+        lda pos2
+        lsr
+        lsr
+        clc
+        adc #$31
+        cmp #$31 + RACE_LAPS            ; (past the last: the finish says it)
+        bcs @r
+        sta msg_buf + 10
+        lda #<msg_buf
+        ldx #>msg_buf
+        jmp message
+@r:     rts
+
+; The car in play against the objects (its tick): one at it (ZNEAR to
+; ZSOFT ahead, near across) is hit; ice or oil it just passed (ZNEAR - 128
+; to ZNEAR: a tick moves it less than 128) acts.
+mp_hits:
+        ldx onmax
+        dex
+@o:     lda o_act,x
+        beq @n
+        sec
+        lda o_z0,x
+        sbc pos0
+        sta zb
+        lda o_z1,x
+        sbc pos1
+        sta zb + 1
+        lda o_z2,x
+        sbc pos2
+        bne @n
+        lda zb
+        cmp #<ZNEAR
+        lda zb + 1
+        sbc #>ZNEAR
+        bcs @at
+        lda zb
+        cmp #<(ZNEAR - 128)
+        lda zb + 1
+        sbc #>(ZNEAR - 128)
+        bcc @n
+        lda o_kind,x
+        cmp #OT_ICE
+        bcc @n
+        jsr hz_hit                      ; (keeps X)
+        jmp @n
+@at:    lda zb
+        cmp #<ZSOFT
+        lda zb + 1
+        sbc #>ZSOFT
+        bcs @n
+        lda hit_t
+        bne @n
+        lda o_kind,x
+        cmp #OT_ICE
+        bcs @n
+        sec                             ; |lat - plat|
+        lda o_latl,x
+        sbc platl
+        sta t0
+        lda o_lath,x
+        sbc plath
+        bpl :+
+        eor #$FF
+        sta t1
+        lda t0
+        eor #$FF
+        sta t0
+        lda t1
+:       bne @n
+        lda #88
+        cpx #NRIV
+        bcc :+
+        lda #70
+:       cmp t0
+        bcc @n
+        beq @n
+        stx ob
+        jsr hit
+        ldx ob
+@n:     dex
+        bmi :+
+        jmp @o
+:       rts
+
+; The world's tick: the traffic drives; objects placed ahead of the leader
+; (its place in pos0-2 for spawn, hz_spawn and ahead: the car variables
+; are this machine's again after it); behind the last car a rival comes
+; back ahead, the rest go.
+mp_world:
+        ldx #NRIV - 1
+@r:     lda o_spdl,x
+        ldy o_spdh,x
+        jsr x25
+        clc
+        lda o_zf,x
+        adc t0
+        sta o_zf,x
+        lda o_z0,x
+        adc t1
+        sta o_z0,x
+        bcc :+
+        inc o_z1,x
+        bne :+
+        inc o_z2,x
+:       dex
+        bpl @r
+        jsr traffic
+        jsr mp_ends
+        ldy mlead
+        lda cars + R_POS0,y
+        sta pos0
+        lda cars + R_POS1,y
+        sta pos1
+        lda cars + R_POS2,y
+        sta pos2
+        jsr spawn
+        jsr hz_spawn
+        ldy mtrail
+        lda cars + R_POS0,y
+        sta mpz
+        lda cars + R_POS1,y
+        sta mpz + 1
+        lda cars + R_POS2,y
+        sta mpz + 2
+        ldx onmax
+        dex
+@o:     lda o_act,x
+        beq @n
+        sec
+        lda o_z0,x
+        sbc mpz
+        sta zb
+        lda o_z1,x
+        sbc mpz + 1
+        sta zb + 1
+        lda o_z2,x
+        sbc mpz + 2
+        beq @near
+        bpl @n
+        cpx #NRIV
+        bcs @gone
+        cmp #$FF
+        bne @back
+        lda zb + 1
+        cmp #$F0
+        bcs @n
+@back:  jsr ahead                       ; (keeps X)
+        jmp @n
+@near:  cpx #NRIV
+        bcc @n
+        lda zb
+        cmp #<(ZNEAR - 128)
+        lda zb + 1
+        sbc #>(ZNEAR - 128)
+        bcs @n
+@gone:  lda #0
+        sta o_act,x
+        sta o_vis,x
+        lda #$FF
+        sta o_size,x
+@n:     dex
+        bpl @o
+        rts
+
+; mlead, mtrail: the records (offsets) of the car furthest on and the last.
+mp_ends:
+        lda #0
+        sta mlead
+        sta mtrail
+        ldx #1
+@c:     cpx ncars
+        bcs @r
+        ldy car_ofs,x
+        stx mk
+        ldx mlead                       ; further than the leader?
+        lda cars + R_POS0,x
+        cmp cars + R_POS0,y
+        lda cars + R_POS1,x
+        sbc cars + R_POS1,y
+        lda cars + R_POS2,x
+        sbc cars + R_POS2,y
+        bcs :+
+        sty mlead
+:       ldx mtrail                      ; behind the last?
+        lda cars + R_POS0,y
+        cmp cars + R_POS0,x
+        lda cars + R_POS1,y
+        sbc cars + R_POS1,x
+        lda cars + R_POS2,y
+        sbc cars + R_POS2,x
+        bcs :+
+        sty mtrail
+:       ldx mk
+        inx
+        bne @c
+@r:     rts
+
+; The cars against each other: two within 300 along and 100 across bump
+; (once in 12 ticks): pushed 24 apart, the one behind an eighth slower.
+mp_bumps:
+        lda #0
+        sta mbp
+@p:     lda mbp
+        clc
+        adc #1
+        sta mbq
+@q:     lda mbq
+        cmp ncars
+        bcc :+
+        jmp @np
+:       ldx mbp
+        ldy mbq
+        lda car_ofs,y
+        tay
+        lda car_ofs,x
+        tax
+        lda cars + R_HIT,x              ; (not again at once)
+        ora cars + R_HIT,y
+        bne @nq
+        sec                             ; along: p - q
+        lda cars + R_POS0,x
+        sbc cars + R_POS0,y
+        sta mdz
+        lda cars + R_POS1,x
+        sbc cars + R_POS1,y
+        sta mdz + 1
+        lda cars + R_POS2,x
+        sbc cars + R_POS2,y
+        beq @pos
+        cmp #$FF
+        bne @nq
+        lda mdz                         ; q ahead: within 300?
+        cmp #<-300
+        lda mdz + 1
+        sbc #>-300
+        bcc @nq
+        bcs @lat
+@pos:   lda mdz
+        cmp #<300
+        lda mdz + 1
+        sbc #>300
+        bcs @nq
+@lat:   sec                             ; across: p - q
+        lda cars + R_PLATL,x
+        sbc cars + R_PLATL,y
+        sta mdl
+        lda cars + R_PLATH,x
+        sbc cars + R_PLATH,y
+        sta mdl + 1
+        bpl :+
+        lda #0                          ; |p - q|
+        sec
+        sbc mdl
+        sta mk
+        lda #0
+        sbc mdl + 1
+        bne @nq
+        lda mk
+        jmp @cl
+:       bne @nq
+        lda mdl
+@cl:    cmp #100
+        bcs @nq
+        jsr bump
+@nq:    inc mbq
+        jmp @q
+@np:    inc mbp
+        lda mbp
+        cmp ncars
+        bcs :+
+        jmp @p
+:       rts
+; X, Y: the two records (X - Y across in mdl, along in mdz's sign: mdz + 1
+; and the third byte were tested; mdz + 1's top bit set: X behind).
+bump:   lda #12
+        sta cars + R_HIT,x
+        sta cars + R_HIT,y
+        lda mdl + 1                     ; X right of Y: X +24, Y -24
+        bmi @l
+        jsr @push
+        stx mk
+        tya
+        tax
+        jsr @pull
+        ldx mk
+        jmp @slow
+@l:     jsr @pull
+        stx mk
+        tya
+        tax
+        jsr @push
+        ldx mk
+@slow:  lda mdz + 1                     ; the one behind an eighth slower
+        bmi :+
+        tya
+        tax
+:       lda cars + R_SPDH,x
+        lsr
+        lsr
+        lsr
+        eor #$FF
+        sec
+        adc cars + R_SPDH,x
+        sta cars + R_SPDH,x
+        rts
+@push:  clc
+        lda cars + R_PLATL,x
+        adc #24
+        sta cars + R_PLATL,x
+        bcc :+
+        inc cars + R_PLATH,x
+:       rts
+@pull:  sec
+        lda cars + R_PLATL,x
+        sbc #24
+        sta cars + R_PLATL,x
+        bcs :+
+        dec cars + R_PLATH,x
+:       rts
+
+; The line: a car past RACE_LAPS laps has its place; the race is over when
+; all are in or 30 s after the first.
+mp_finish:
+        ldx #0
+@c:     lda fin,x
+        bne @n
+        ldy car_ofs,x
+        lda cars + R_POS2,y
+        cmp #RACE_LAPS * 4
+        bcc @n
+        inc finc
+        lda finc
+        sta fin,x
+        cpx lcar
+        bne @n
+        stx mk
+        ldy #15                         ; FINISHED nTH
+:       lda msg_fin,y
+        sta msg_buf,y
+        dey
+        bpl :-
+        jsr mp_ord
+        lda #<msg_buf
+        ldx #>msg_buf
+        jsr message
+        ldx mk
+@n:     inx
+        cpx ncars
+        bne @c
+        lda finc
+        beq @r
+        cmp ncars
+        beq @over
+        inc fint
+        bne :+
+        inc fint + 1
+:       lda fint
+        cmp #<(30 * TICK_HZ)
+        lda fint + 1
+        sbc #>(30 * TICK_HZ)
+        bcc @r
+@over:  lda state
+        cmp #ST_PLAY
+        bne @r
+        lda #ST_OVER
+        sta state
+        lda #0
+        sta state_t
+@r:     rts
+
+; This machine's place (1-ncars, A) and its ordinal into msg_buf + 11.
+mp_ord: jsr mp_place
+        tax
+        ora #$30
+        sta msg_buf + 11
+        lda ord_a - 1,x
+        sta msg_buf + 12
+        lda ord_b - 1,x
+        sta msg_buf + 13
+        rts
+
+; This machine's place, 1-ncars: 1 + the cars over the line before it, or
+; (still racing) also those further on.
+mp_place:
+        lda #1
+        sta mpl
+        ldx lcar
+        lda car_ofs,x
+        sta mlo
+        ldx #0
+@q:     cpx lcar
+        beq @n
+        lda fin,x
+        beq @race
+        ldy lcar                        ; it is over the line: ahead unless
+        lda fin,y                       ; I was first
+        beq @ahead
+        cmp fin,x
+        bcs @ahead
+        bcc @n
+@race:  ldy lcar
+        lda fin,y
+        bne @n
+        ldy car_ofs,x                   ; both racing: further on?
+        stx mk
+        ldx mlo
+        lda cars + R_POS0,x
+        cmp cars + R_POS0,y
+        lda cars + R_POS1,x
+        sbc cars + R_POS1,y
+        lda cars + R_POS2,x
+        sbc cars + R_POS2,y
+        ldx mk
+        bcs @n
+@ahead: inc mpl
+@n:     inx
+        cpx ncars
+        bne @q
+        lda mpl
+        rts
+
+; The HUD in a race: the lap (for TIME's digits) and the place - 1 (for
+; STAGE's).
+hud_tv: lda mp
+        bne :+
+        lda tsec
+        rts
+:       lda pos2
+        lsr
+        lsr
+        clc
+        adc #1
+        cmp #RACE_LAPS + 1
+        bcc :+
+        lda #RACE_LAPS
+:       rts
+hud_sv: lda mp
+        bne :+
+        lda stage
+        rts
+:       jsr mp_place
+        sec
+        sbc #1
+        rts
+
+; Each step (objects, for ghost_upd): the other cars in the last objects,
+; in their colours.
+mp_draw:
+        lda #NOBJ - 1
+        sta mslot
+        ldx #0
+@q:     cpx lcar
+        beq @n
+        stx mk
+        ldy car_ofs,x
+        lda pbank,x
+        ldx mslot
+        sta o_bank,x
+        clc                             ; its car: 410 on from its camera
+        lda cars + R_POS0,y
+        adc #<410
+        sta o_z0,x
+        lda cars + R_POS1,y
+        adc #>410
+        sta o_z1,x
+        lda cars + R_POS2,y
+        adc #0
+        sta o_z2,x
+        lda cars + R_PLATL,y
+        sta o_latl,x
+        lda cars + R_PLATH,y
+        sta o_lath,x
+        lda #1
+        sta o_act,x
+        lda #OT_PCAR
+        sta o_kind,x
+        lda #0
+        sta o_flip,x
+        sta o_zf,x
+        dec mslot
+        ldx mk
+@n:     inx
+        cpx ncars
+        bne @q
+        rts
+
+; A race of A cars (2-4), this machine's car X, the dice from seed: every
+; car on the line side by side, the last objects theirs.
+mp_new: sta ncars
+        stx lcar
+        lda #ST_PLAY
+        sta state
+        lda #0
+        sta sstage
+        sta panel_ok
+        sta minfo
+        jsr reset_run
+        jsr song_set
+        lda #0
+        sta wkind                       ; (dry)
+        jsr wx_road
+        lda #0
+        jsr layout
+        ldx #4                          ; LAP and POS on the HUD
+:       lda txt_lap,x
+        sta txt_time,x
+        dex
+        bpl :-
+        ldx #5
+:       lda txt_pos,x
+        sta txt_stage,x
+        dex
+        bpl :-
+        lda #NOS_N0                     ; every car as it starts
+        sta nos_n
+        lda #0
+        sta nos_t
+        sta tap_t
+        sta air
+        sta lift
+        sta lift + 1
+        sta vz
+        sta vz + 1
+        sta land_t
+        sta cp_n
+        sta stv
+        sta finc
+        sta fint
+        sta fint + 1
+        sta gt
+        sta gt + 1
+        lda #JOY_FIRE
+        sta f_was
+        lda #99
+        sta tsec
+        ldx #0
+@c:     lda grid_l,x
+        sta platl
+        lda grid_h,x
+        sta plath
+        lda #0
+        sta fin,x
+        stx mk
+        jsr swap_out
+        ldx mk
+        inx
+        cpx ncars
+        bne @c
+        lda #NOBJ + 1                   ; the other cars: the last objects
+        sec
+        sbc ncars
+        sta onmax
+        tax
+:       lda #0
+        sta o_act,x
+        sta o_vis,x
+        lda #$FF
+        sta o_size,x
+        inx
+        cpx #NOBJ
+        bcc :-
+        ldx lcar
+        lda pbank,x
+        sta cbank
+        lda #1
+        sta mp
+        ldx lcar
+        jsr swap_in
+        lda #<msg_go
+        ldx #>msg_go
+        jmp message
+
+; Out of a race (a game alone, the demo): the HUD's words, the car's
+; colour.
+mp_off: lda #0
+        sta mp
+        lda #7
+        sta cbank
+        ldx #4
+:       lda txt_time0,x
+        sta txt_time,x
+        dex
+        bpl :-
+        ldx #5
+:       lda txt_stage0,x
+        sta txt_stage,x
+        dex
+        bpl :-
+        rts
+
+mzp:     .byte posf, pos0, pos1, pos2, spdl, spdh, platl, plath, joy
+.assert * - mzp = CVZ, error, "mzp: CVZ bytes"
+.assert pos0 = posf + 1 && R_POS0 = 1, error, "a record's order"
+car_ofs: .byte 0, CVN, 2 * CVN, 3 * CVN
+grid_l:  .byte <-255, <-85, <85, <255   ; the start, side by side
+grid_h:  .byte >-255, >-85, >85, >255
+bot_l:   .byte <-LANE, 0, <LANE, 0      ; the bots' lanes
+bot_h:   .byte >-LANE, 0, >LANE, 0
+pbank:   .byte 7, 8, 9, 10              ; the cars' colours: teal, red, yellow, white
 
 .segment "HICODE"
 
@@ -6857,7 +7755,8 @@ nos_cp: lda nos_n
 ; Each step of a game: a double tap of fire (a press at most NOS_TAP
 ; frames after a release, when moving) or the key N fires a charge.
 nos_step:
-        lda qmode                       ; (not while QUIT? asks: N is no)
+        lda qmode                       ; (not while QUIT? asks: N is no; in a
+        ora mp                          ; race: mp_nos, by the tick)
         beq :+
         rts
 :       jsr sc_dist                     ; (the score's distance)
@@ -7389,7 +8288,14 @@ nos_hud:
         dey
         cpy #S_PANEL * 8
         bcs :-
-        lda nos_t
+        lda mp                          ; (a race: no score, the places count)
+        beq :+
+        lda #0
+        ldy #S_PANEL * 8 + VICX_S_YH
+        sta (spt),y
+        ldy #6 * 8 + VICX_S_YH
+        sta (spt),y
+:       lda nos_t
         beq @txt
         lda frame_c
         and #4
@@ -7441,7 +8347,7 @@ hud:    jsr nos_hud                     ; (nitro's charges)
         jsr menu_draw                   ; the menu's lines, on the panel
         jsr hint_upd                    ; and the hint under it
         jmp @chars
-@time:  lda tsec
+@time:  jsr hud_tv                      ; (the clock, or in a race the lap)
         jsr two
         stx HUDTXT + 5
         sta HUDTXT + 6
@@ -7461,7 +8367,7 @@ hud:    jsr nos_hud                     ; (nitro's charges)
         sta HUDTXT + 8,y
         dey
         bpl :-
-        lda stage
+        jsr hud_sv                      ; (the stage, or in a race the place - 1)
         clc
         adc #$31
         sta HUDTXT + 14
@@ -7729,7 +8635,7 @@ txt_spr:
     .endif
   .endrepeat
 .endmacro
-txt_time:  SCR "TIME "
+txt_time:  SCR "TIME "                 ; (a race: LAP, POS; mp_new, mp_off)
 txt_stage: SCR "STAGE "
 txt_title: SCR "  RACER "
 txt_kmh:   SCR " KMH"
@@ -7844,6 +8750,15 @@ msg_cpb:   SCR " CHECKPOINT +nn "
 msg_over:  SCR "    TIME  UP    "
 msg_best:  SCR " NEW BEST SCORE "
 msg_air:   SCR "    BIG  AIR    "
+; a race's (mpcode)
+ord_a:   SCR "SNRT"                     ; 1ST 2ND 3RD 4TH
+ord_b:   SCR "TDDH"
+msg_lap:   SCR "      LAP n     "
+msg_fin:   SCR "  FINISHED 1ST  "
+txt_lap:   SCR "LAP  "
+txt_pos:   SCR "POS   "
+txt_time0:  SCR "TIME "
+txt_stage0: SCR "STAGE "
 shadow_e:  .byte <128, (>128 & 3) | VICX_SW_64 | VICX_SH_8, 0, VICX_S_ON
            .word P_SHADOW
            .byte VICX_S_8BIT | VICX_S_DOUBLE, 0
@@ -7911,21 +8826,13 @@ hid_hi:     .res 1              ; compute: the nearest hidden rows, hid_lo up to
 hid_lo:     .res 1
 skyv:       .res 2              ; the sky's scroll Y
 blk:        .res 1
-si:         .res 1              ; the car's segment
-cent:       .res 2              ; the curve's push a frame
-stv:        .res 1              ; the sideways speed (steering), signed
 skyx:       .res 3              ; the sky's scroll X, 16.8
-stage:      .res 1
 fade_t:     .res 1
 fade_s:     .res 1
 state:      .res 1
 state_t:    .res 1
-tsec:       .res 1              ; the clock
-tfr:        .res 1
-crash:      .res 1              ; frames of a spin
 spin_ld:    .res 1              ; the spin's frame in P_CARL/P_CARR (0: the turning pictures)
 spin_req:   .res 1              ; a copy for the IRQ to start: 1-8 a frame, 9 the turning pictures
-spin_dir:   .res 1              ; 1: the spin the other way
 dma_d:      .res 1              ; dma_go's descriptor
 msel:       .res 1              ; the menu's line, 0-4
 mopt:       .res 1              ; 1: the options' lines
@@ -7944,7 +8851,6 @@ spages:     .res 1              ; its length, 8 KB pages
 tspeed:     .res 1              ; $D031 for turbo on
 turbo:      .res 1              ; 1: on
 hfast:      .res 1              ; steps of quick text redrawing left
-slide:      .res 1              ; frames of a slide (ice, oil) left
 wkind:      .res 1              ; the weather: 0 none, 1 rain, 2 snow
 wcnt:       .res 1
 wlevel:     .res 1              ; 0 light, 1 medium, 2 heavy
@@ -8001,11 +8907,9 @@ iip:        .res 1
 il:         .res 1
 ic:         .res 1
 hits:       .res 1              ; (for the tests)
-hit_t:      .res 1              ; no hits for a while after one
 stk:        .res 1
 fire_prev:  .res 1
 msg_t:      .res 1
-score:      .res 3              ; the game's score, BCD (6 digits)
 best:       .res 3              ; the best since power-on
 tgt:        .res 2
 tlane:      .res 1
@@ -8055,17 +8959,7 @@ o_rr:       .res NOBJ           ; its depth row then
 r_ln:       .res NRIV           ; the traffic: the lane (0-2; moving: to)
 r_mv:       .res NRIV           ; moving across: units a frame (0: not)
 r_lc:       .res NRIV           ; frames to a lane change (0: never)
-nos_n:      .res 1              ; nitro: the charges
-nos_t:      .res 1              ; frames of the burn left
-tap_t:      .res 1              ; frames left for a double tap's press
-f_was:      .res 1              ; fire as last step
-n_was:      .res 1              ; N as last step
 s_was:      .res 1              ; RUN/STOP as last step
-sc_b:       .res 1              ; the score: the block last counted (pos1 & $FC)
-air:        .res 1              ; jumps: frames in the air (0: on the road)
-lift:       .res 2              ; the car's height over the road (8.8)
-vz:         .res 2              ; its rise a frame (8.8, signed)
-land_t:     .res 1              ; frames of the landing's bump
 tacc:       .res 1              ; ticks: 50 a frame, a tick each fps_sec
 gt:         .res 2              ; ticks of this game
 rec_n:      .res 2              ; the recording: places so far
@@ -8078,7 +8972,58 @@ gh_sd:      .res 1              ; its game's dice (seed)
 rec_sd:     .res 1              ; this game's
 sc_x:       .res 1
 qmode:      .res 1              ; 1: QUIT GAME? asks, the game frozen
-cp_n:       .res 1              ; checkpoints passed this game (to 8)
+mp:         .res 1              ; 1: a race of 2-4 players
+; one car's state (in a race: swapped with cars, its record; swap_in)
+car_v:
+si:         .res 1
+cent:       .res 2
+stv:        .res 1
+stage:      .res 1
+crash:      .res 1
+spin_dir:   .res 1
+slide:      .res 1
+hit_t:      .res 1
+nos_n:      .res 1
+nos_t:      .res 1
+tap_t:      .res 1
+f_was:      .res 1
+n_was:      .res 1
+air:        .res 1
+lift:       .res 2
+vz:         .res 2
+land_t:     .res 1
+score:      .res 3
+sc_b:       .res 1
+cp_n:       .res 1
+tsec:       .res 1
+tfr:        .res 1
+car_e:
+CVZ     = 9                     ; a record: the zero page's car bytes (mzp),
+CVN     = CVZ + car_e - car_v       ; then car_v-car_e
+.assert MAXCAR * CVN <= 256, error, "a car's record is too long"
+cars:       .res MAXCAR * CVN   ; the race's cars
+ncars:      .res 1              ; cars in the race
+lcar:       .res 1              ; this machine's
+mcur:       .res 1              ; the car in play (mp_tick)
+ljoy:       .res 1              ; this machine's stick, this step
+minp:       .res MAXCAR         ; each car's stick this tick
+fin:        .res MAXCAR         ; its place at the line (0: racing)
+cbank:      .res 1              ; this machine's car's colours (7 alone)
+mk:         .res 1              ; (the race's code's)
+msw:        .res 1              ; (swap_in, swap_out)
+sumv:       .res 1              ; (test: RACER_SUM's checksum)
+mslot:      .res 1
+mpl:        .res 1
+mlo:        .res 1
+mbp:        .res 1
+mbq:        .res 1
+mdz:        .res 2
+mdl:        .res 2
+finc:       .res 1              ; cars finished
+fint:       .res 2              ; ticks since the first did
+mlead:      .res 1              ; the leader's record (x CVN)
+mtrail:     .res 1              ; the last car's
+mpz:        .res 3              ; (a place, for the world's tick)
 cp_b:       .res 1              ; the time this one gives
 msg_buf:    .res 16             ; a message made up (CHECKPOINT +nn)
 .ifdef RACER_QUIT
