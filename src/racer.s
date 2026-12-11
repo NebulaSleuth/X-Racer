@@ -59,6 +59,8 @@
 ;
 ; Test builds (VICX_DEMO_DEFS; the exit code comes through VICE's
 ; -debugcart):
+;   RACER_STAGE=n   a game from stage n (0-3), its colours
+;   RACER_DRY       no weather
 ;   RACER_TUP       with RACER_PLAY: the clock 3 s at most (TIME UP, the best score)
 ;   RACER_QUIT      with RACER_PLAY: RUN/STOP at a game's steps 80, 120, 160, Y at 200
 ;   RACER_NOS       with RACER_PLAY: nitro whenever a charge is left, at the top
@@ -3390,6 +3392,10 @@ reset_run:
         sta tlane
         lda #0
         sta scen_si
+.ifdef RACER_STAGE
+        lda #RACER_STAGE                ; (test: a game from this stage)
+        sta sstage
+.endif
         lda sstage                      ; the stage chosen in the menu: its
         beq :+                          ; quarter of the lap, its colours
         sta pos2
@@ -3452,7 +3458,8 @@ checkpoint:
         cmp #ST_PLAY                    ; the demo keeps its title)
         bne @fade
         jsr cp_time                     ; (less time each checkpoint; a nitro
-@fade:                                  ; charge; the stage's weather)  lda #16                         ; fade from the last stage's colours
+                                        ; charge; the stage's weather)
+@fade:  lda #16                         ; fade from the last stage's colours
         sta fade_t
         lda stage
         sec
@@ -5594,6 +5601,10 @@ wx_init:
 weather_set:
         lda #0                          ; (no test lightning held over)
         sta lforce
+.ifdef RACER_DRY
+        sta wkind                       ; (test: no weather)
+        jmp wx_road
+.endif
         ldx stage
         lda wx_stage,x
         sta wkind
