@@ -65,6 +65,7 @@
 ;   RACER_MP=n      with RACER_PLAY: a race of n cars (2-4), the rest bots
 ;   RACER_LAPS=n    a race's laps (2); RACER_SUM=t: the cars' checksum at tick t
 ;                   is the exit code (-debugcart)
+;   RACER_NET       MULTIPLAYER by a script; RACER_NETP: and the autopilot drives
 ;   RACER_DET       with RACER_PLAY: no autopilot steering (the same sticks
 ;                   each tick: PAL and NTSC, a game and its ghost, must agree)
 ;   RACER_GHOST     with RACER_TUP: a game again at once after a best (its ghost);
@@ -109,6 +110,15 @@ LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .include "assets.inc"
 .include "tables.inc"
 .include "racer_gen.inc"
+.macro SCR str
+  .repeat .strlen(str), I
+    .if .strat(str, I) >= 64
+      .byte .strat(str, I) - 64
+    .else
+      .byte .strat(str, I)
+    .endif
+  .endrepeat
+.endmacro
 .assert <blk_g = 0 && <blk_run = 0 && <blk_g2 = 0 && <blk_run2 = 0 && <blk_g4 = 0 && <blk_run4 = 0, error, "the block tables are not on pages"
 .import __BSS_RUN__, __BSS_SIZE__
 .import __WXCODE_LOAD__, __WXCODE_RUN__, __WXCODE_SIZE__
@@ -585,7 +595,9 @@ main:
   .endif
 .endif
         jsr first_step
-        jsr turbo_on
+.ifndef RACER_SLOW
+        jsr turbo_on                    ; (test RACER_SLOW: 1 MHz)
+.endif
         jsr irq_on
 
 ; --- the main loop: one step --------------------------------------------------
@@ -3609,7 +3621,7 @@ state_run:
         lda state
         cmp #ST_PLAY
         bne @nplay
-.ifdef RACER_PLAY
+.if .defined(RACER_PLAY) .or .defined(RACER_NETP)
         jsr pilot
 .endif
         jsr nos_step                    ; (nitro: a double tap, or N)
@@ -3770,8 +3782,12 @@ sticks:
         and #$1F
 .endif
         sta stk
-.if .defined(RACER_MENU) || .defined(RACER_INFO)
-        inc dbg_n                       ; test: the menu by a script
+.if .defined(RACER_MENU) || .defined(RACER_INFO) || .defined(RACER_NET)
+        inc dbg_n                       ; test: the menu by a script (once:
+        bne :+                          ; not again after 256 steps)
+        inc dbg_n + 1
+:       lda dbg_n + 1
+        bne @mtd
         ldx #MTEST_N - 1
 @mt:    lda dbg_n
         cmp mtest_t,x
@@ -3780,6 +3796,7 @@ sticks:
         sta stk
 :       dex
         bpl @mt
+@mtd:
 .endif
         lda #$FF
         sta $DC02
@@ -4898,8 +4915,24 @@ hz_hit: lda lift + 1                     ; (in the air: over it)
 ; look at (the drawing, the fades, lightning, the drops) may go by steps.
 TICK_HZ = 50
 
-; X = this step's ticks (Z when none): 50 a second from dt frames.
-ticks:  ldx #0
+; X = this step's ticks (Z when none): 50 a second from dt frames; in a
+; network race two a step of the relay's (net_ticks).
+ticks:  lda nst
+        beq ticks_n
+        jsr net_poll
+        lda nst
+        cmp #NET_RACE
+        bne ticks_n
+        lda state                       ; (over: the menu when END comes)
+        cmp #ST_OVER
+        bne :+
+        lda #0
+        sta state_t
+:       jsr net_ticks
+        cpx #0
+        rts
+ticks_n:
+        ldx #0
         ldy dt
 @f:     lda tacc
         clc
@@ -5329,7 +5362,16 @@ tick_one:
         jmp physics
 
 mp_tick:
-        lda joy                         ; this machine's stick (its car is in
+        lda nst                         ; a network race: the relay's sticks,
+        cmp #NET_RACE                   ; a row a step (two ticks)
+        bne @loc
+        lda mtk
+        eor #1
+        sta mtk
+        beq @play
+        jsr net_row
+        jmp @play
+@loc:   lda joy                         ; this machine's stick (its car is in
         sta ljoy                        ; the variables between ticks)
         lda #$EF                        ; N: nitro
         jsr krow
@@ -5343,7 +5385,7 @@ mp_tick:
         inx
         cpx ncars
         bne :-
-        ldx #0
+@play:  ldx #0
 @c:     stx mcur
         jsr swap_in
         ldx mcur
@@ -6111,10 +6153,11 @@ mp_new: sta ncars
         ldx #>msg_go
         jmp message
 
-; Out of a race (a game alone, the demo): the HUD's words, the car's
-; colour.
+; Out of a race (a game alone, the demo; a network race left): the HUD's
+; words, the car's colour.
 mp_off: lda #0
         sta mp
+        sta nst
         lda #7
         sta cbank
         ldx #4
@@ -6128,6 +6171,754 @@ mp_off: lda #0
         dex
         bpl :-
         rts
+
+
+; --- the network: a race through the relay -------------------------------------------
+; The arena's relay (arena/relay.py; protocol version 3, game RACR):
+; MULTIPLAYER on the menu opens a UDP socket to it through the Ultimate's
+; command interface (UCI, network target), says HELLO, and shows the lobby
+; on the panel (WAITING or STARTING IN n, the names).  START gives the
+; seed, the players and this machine's slot: a race of those cars
+; (mp_new), run by the relay's STEPS (every player's stick, 25 a second):
+; a step is two ticks (net_ticks), played as the clock allows with
+; `delay' held back against jitter.  An INPUT (the stick, and a checksum
+; after every 25th step) every second frame, a READ otherwise: one command
+; at a time, left running while the game draws (a READ with nothing there
+; takes 40 ms).  The race over: RESULT (the places) until END, then the
+; menu.  Ported from the arena (demos/arena_core.inc on claude/arena).
+U_BUSY  = $01
+U_DACC  = $02
+U_ERR   = $08
+U_STATE = $30
+U_STATAV = $40
+U_DATAAV = $80
+C_PUSH  = $01
+C_DACC  = $02
+C_ABORT = $04
+C_CLRERR = $08
+NET_T   = $03
+N_UDP   = $08
+N_READ  = $10
+N_WRITE = $11
+NS_IDLE = 0
+NS_WRITE = 1
+NS_READ = 2
+RING    = 64                    ; steps held ahead
+NET_LOBBY = 1                   ; nst: 0 none
+NET_RACE = 2
+
+; MULTIPLAYER (fire on the menu): the socket if there is none, then the
+; lobby on the panel (HELLO at once); without a network the reason there.
+net_join:
+        lda #2                          ; the lobby's lines on the panel
+        sta mopt
+        inc mdirty
+        ldx #63                         ; (no names yet)
+        lda #$20
+:       sta mlob + 16,x
+        dex
+        bpl :-
+        lda handle_ok
+        bne @hello
+        jsr net_slow
+        jsr net_open
+        php
+        jsr net_fast
+        plp
+        bcc @hello
+        rts
+@hello: lda #NET_LOBBY
+        sta nst
+        lda #25                         ; (a HELLO at once)
+        sta nfs
+        lda #<m_join
+        ldx #>m_join
+        jmp lob_line0
+
+; The socket to the relay (waits; at the join only).  Carry set, and the
+; reason on the lobby's first line, when there is none.
+net_open:
+        lda UCI_CMD
+        cmp #$C9
+        beq :+
+        lda #<m_nouci
+        ldx #>m_nouci
+        jmp @fail
+:       lda #C_ABORT | C_CLRERR
+        sta UCI_CTRL
+        ldx #0                          ; idle (a while at most)
+        ldy #0
+:       lda UCI_CTRL
+        and #U_STATE
+        beq :+
+        dex
+        bne :-
+        dey
+        bne :-
+:       ldx #<c_ident                   ; IDENTIFY first (the arena found the
+        ldy #>c_ident                   ; first command after UCI is switched
+        jsr uci_issue                   ; on can fail)
+:       jsr uci_ready
+        bcc :-
+        jsr uci_collect
+        lda #3                          ; open: three tries
+        sta mk2
+@open:  ldx #<c_open
+        ldy #>c_open
+        jsr uci_issue
+:       jsr uci_ready
+        bcc :-
+        jsr uci_collect
+        lda sbuf
+        cmp #'0'
+        bne @retry
+        lda sbuf + 1
+        cmp #'0'
+        beq @ok
+@retry: dec mk2
+        beq @nonet
+        lda #C_ABORT | C_CLRERR
+        sta UCI_CTRL
+:       lda UCI_CTRL
+        and #U_STATE
+        bne :-
+        beq @open
+@ok:    lda rbuf
+        sta handle
+        lda #1
+        sta handle_ok
+        lda #NS_IDLE
+        sta ns
+        clc
+        rts
+@nonet: lda #<m_nonet
+        ldx #>m_nonet
+@fail:  jsr lob_line0
+        sec
+        rts
+
+; The lobby's first line from the text at A/X (16 screen codes).
+lob_line0:
+        sta pp
+        stx pp + 1
+        ldy #15
+:       lda (pp),y
+        sta mlob,y
+        dey
+        bpl :-
+        inc mdirty
+        rts
+
+; Out of the lobby or the race (the socket stays; the relay lets a silent
+; player go after 3 s): the menu.
+net_quit:
+        lda #0
+        sta nst
+        sta mopt
+        sta msel
+        inc mdirty
+        rts
+
+; Each step (ticks) while there is a lobby or a race: the command in
+; flight collected, the next one started.  At 1 MHz: the command interface
+; does not keep up with the Ultimate's turbo (in turbo the socket did not
+; open: no status came back), so the CPU slows for it (net_slow, net_fast).
+net_poll:
+        jsr net_slow
+        jsr net_poll2
+        jmp net_fast
+net_slow:
+        lda tmode
+        beq @r
+        cmp #2
+        beq @d
+        lda tspeed
+        and #$F0
+        sta $D031
+        rts
+@d:     lda #0
+        sta $D030
+@r:     rts
+net_fast:
+        lda tmode
+        beq :+
+        jmp turbo_set
+:       rts
+net_poll2:
+        lda nfs                         ; frames since the last send
+        clc
+        adc dt
+        bcc :+
+        lda #255
+:       sta nfs
+        lda ns
+        beq @issue
+        jsr uci_ready
+        bcs :+
+        rts
+:       jsr uci_collect
+        lda ns
+        cmp #NS_READ
+        bne @wr
+        jsr on_read
+        jmp :+
+@wr:    ldx #15                         ; (a WRITE: its status kept, wst)
+@ws:    lda sbuf,x
+        sta wst,x
+        dex
+        bpl @ws
+:       lda #NS_IDLE
+        sta ns
+@issue: lda nst
+        bne :+
+        rts
+:       cmp #NET_RACE
+        beq @race
+        lda nfs                         ; the lobby: HELLO twice a second
+        cmp #25
+        bcc @read
+        jmp send_hello
+@race:  lda nfs                         ; a race: INPUT every second frame
+        cmp #2
+        bcc @read
+        lda state                       ; (over: RESULT and INPUT in turn)
+        cmp #ST_OVER
+        bne :+
+        lda rtog
+        eor #1
+        sta rtog
+        beq :+
+        jmp send_result
+:       jmp send_input
+@read:  lda #NET_T
+        sta cbuf + 1
+        lda #N_READ
+        sta cbuf + 2
+        lda handle
+        sta cbuf + 3
+        lda #250
+        sta cbuf + 4
+        lda #0
+        sta cbuf + 5
+        lda #5
+        sta cbuf
+        lda #NS_READ
+        sta ns
+        ldx #<cbuf
+        ldy #>cbuf
+        jmp uci_issue
+
+send_hello:
+        ldx #HELLO_LEN - 1
+:       lda hello,x
+        sta cbuf + 4,x
+        dex
+        bpl :-
+        lda #3 + HELLO_LEN
+        jmp send_cbuf
+
+; INPUT: the next step wanted (2), the stick (N: bit 5), the checksum's step (2), the checksum (2)
+send_input:
+        lda #'I'
+        sta cbuf + 4
+        lda held
+        sta cbuf + 5
+        lda held + 1
+        sta cbuf + 6
+        lda #$EF                        ; N: nitro
+        jsr krow
+        and #$80
+        beq :+
+        lda #JOY_NOS
+:       ora joy                         ; (the stick this step: sticks, or a
+        sta cbuf + 7                    ; test's autopilot)
+        ldx #3
+:       lda sum_step,x
+        sta cbuf + 8,x
+        dex
+        bpl :-
+        lda #3 + 8
+        jmp send_cbuf
+
+; RESULT: the step it ended at (2), the winner's slot, the places (4), 0s (4)
+send_result:
+        lda #'F'
+        sta cbuf + 4
+        lda played
+        sta cbuf + 5
+        lda played + 1
+        sta cbuf + 6
+        lda #$FF                        ; the winner: first over the line
+        sta cbuf + 7
+        ldx #MAXCAR - 1
+@p:     lda #0
+        sta cbuf + 12,x
+        cpx ncars
+        bcs :+
+        lda fin,x
+:       sta cbuf + 8,x
+        cmp #1
+        bne :+
+        stx cbuf + 7
+:       dex
+        bpl @p
+        lda #3 + 12
+        jmp send_cbuf
+
+send_cbuf:                              ; WRITE_SOCKET of cbuf + 4 on; A: the command's length
+        sta cbuf
+        lda #NET_T
+        sta cbuf + 1
+        lda #N_WRITE
+        sta cbuf + 2
+        lda handle
+        sta cbuf + 3
+        lda #0
+        sta nfs
+        lda #NS_WRITE
+        sta ns
+        ldx #<cbuf
+        ldy #>cbuf
+        jmp uci_issue
+
+; A datagram from the relay (rbuf: its length (2), then it).
+on_read:
+        lda rlen
+        cmp #3
+        bcc @out
+        lda rbuf + 1
+        bne @out                        ; ($FFFF: nothing came)
+        lda rbuf + 2
+        ldx nst
+        cpx #NET_RACE
+        beq @race
+        cmp #'L'
+        bne :+
+        jmp on_lobby
+:       cmp #'S'
+        bne :+
+        jmp on_start
+:       cmp #'R'
+        bne @out
+        lda #0                          ; refused: why, on the panel
+        sta nst
+        lda #<m_refused
+        ldx #>m_refused
+        ldy rbuf + 3
+        cpy #5
+        bne :+
+        lda #<m_taken
+        ldx #>m_taken
+:       jmp lob_line0
+@race:  cmp #'T'
+        bne :+
+        jmp on_steps
+:       cmp #'E'
+        bne :+
+        jsr net_quit                    ; END: the menu
+        jmp new_demo
+:       cmp #'D'
+        bne @out
+        lda #<m_desync
+        ldx #>m_desync
+        jmp message
+@out:   rts
+
+; LOBBY: GROUP (4), state, seconds, players (mask), NAMES (4 x 8)
+on_lobby:
+        lda rbuf + 7
+        bne :+
+        lda #<m_wait
+        ldx #>m_wait
+        jsr lob_line0
+        jmp @names
+:       lda #<m_count
+        ldx #>m_count
+        jsr lob_line0
+        lda rbuf + 8
+        jsr two
+        stx mlob + 13
+        sta mlob + 14
+@names: ldx #0                          ; the four names, a line each
+@n:     stx mslot
+        txa                             ; the name: rbuf + 10 + 8 x
+        asl
+        asl
+        asl
+        clc
+        adc #10
+        sta mpl
+        txa                             ; its line: 16 (x + 1) + 3
+        asl
+        asl
+        asl
+        asl
+        clc
+        adc #16 + 3
+        tax
+        ldy #8
+@c:     sty mk2
+        ldy mpl
+        lda rbuf,y
+        bne :+
+        lda #$20                        ; (the name's end: spaces on)
+        bne @put
+:       inc mpl
+        jsr sc_of
+@put:   sta mlob,x
+        inx
+        ldy mk2
+        dey
+        bne @c
+        ldx mslot
+        inx
+        cpx #MAXCAR
+        bne @n
+        inc mdirty
+        rts
+
+; An ASCII character (A-Z 0-9 -) as a screen code.
+sc_of:  cmp #'A'
+        bcc :+
+        and #$1F
+:       rts
+
+; START: seed (4), players (mask), rate, delay, slot, NAMES: the race.
+on_start:
+        lda rbuf + 3                    ; the dice (never 0)
+        bne :+
+        lda #1
+:       sta seed
+        lda rbuf + 9
+        sta delay
+        lda #0
+        sta played
+        sta played + 1
+        sta held
+        sta held + 1
+        sta playing
+        sta sumc
+        sta nacc
+        sta mtk
+        sta mopt
+        lda #$FF
+        sta sum_step
+        sta sum_step + 1
+        ldx #RING - 1                   ; no step held
+:       txa
+        eor #$80
+        sta tag,x
+        dex
+        bpl :-
+        lda rbuf + 7                    ; the cars: up to the highest player
+        and #15
+        tay
+        lda hbit,y
+        cmp #2
+        bcs :+
+        lda #2
+:       pha
+        lda rbuf + 10                   ; this machine's
+        and #MAXCAR - 1
+        tax
+        pla
+        jsr mp_new
+        lda #NET_RACE
+        sta nst
+        lda #2                          ; (an INPUT at once)
+        sta nfs
+        rts
+
+; STEPS: the first (2), count, players (4), then 4 bytes a step: into the
+; ring (by the step's low bits, tag), held: the first not in it.
+on_steps:
+        lda rbuf + 6
+        cmp #MAXCAR
+        beq :+
+        rts
+:       lda rbuf + 3
+        sta tx
+        lda rbuf + 4
+        sta tx + 1
+        lda rbuf + 5
+        sta mk2
+        beq @out
+        ldx #7
+@row:   sec                             ; ahead of played by less than RING?
+        lda tx
+        sbc played
+        sta t0
+        lda tx + 1
+        sbc played + 1
+        bne @skip
+        lda t0
+        cmp #RING
+        bcs @skip
+        lda tx
+        and #RING - 1
+        tay
+        lda tx
+        sta tag,y
+        tya
+        asl
+        asl
+        tay
+        lda rbuf,x
+        sta ring,y
+        lda rbuf + 1,x
+        sta ring + 1,y
+        lda rbuf + 2,x
+        sta ring + 2,y
+        lda rbuf + 3,x
+        sta ring + 3,y
+@skip:  txa
+        clc
+        adc #4
+        tax
+        inc tx
+        bne :+
+        inc tx + 1
+:       dec mk2
+        bne @row
+:       lda held                        ; held: the first step not in the ring
+        and #RING - 1
+        tay
+        lda tag,y
+        cmp held
+        bne @out
+        sec
+        lda held
+        sbc played
+        cmp #RING
+        bcs @out
+        inc held
+        bne :-
+        inc held + 1
+        jmp :-
+@out:   rts
+
+; A race's ticks this step (X, Z when none): two a step, the steps as the
+; clock allows (25 a second) when they are here, one more when far behind;
+; none until `delay' steps are held.
+net_ticks:
+        sec                             ; held, not played (under RING)
+        lda held
+        sbc played
+        sta mk2
+        lda playing
+        bne :+
+        lda mk2
+        cmp delay
+        bcc @none
+        lda #1
+        sta playing
+:       ldx #0                          ; due: 25 a second, by the frames
+        ldy dt
+@f:     lda nacc
+        clc
+        adc #25
+@t:     cmp fps_sec
+        bcc @nf
+        sbc fps_sec
+        inx
+        bne @t
+@nf:    sta nacc
+        dey
+        bne @f
+        stx mk3
+        lda mk2                         ; far behind (more than delay + 1
+        sec                             ; after these): one more
+        sbc mk3
+        bcc @cap
+        sec
+        sbc delay
+        bcc @ok
+        cmp #2
+        bcc @ok
+        inc mk3
+@ok:    lda mk3
+        cmp mk2
+        bcc :+
+        beq :+
+@cap:   lda mk2
+:       cmp #4
+        bcc :+
+        lda #3
+:       asl
+        tax
+        rts
+@none:  ldx #0
+        rts
+
+; At a step's first tick (mp_tick): its row of sticks (absent: none) into
+; minp; the checksum of the state after the last step, after every 25th.
+net_row:
+        lda played
+        ora played + 1
+        beq @nosum
+        lda sumc
+        bne :+
+        jsr mp_sum
+        lda t0
+        sta sum_val
+        lda t1
+        sta sum_val + 1
+        sec
+        lda played
+        sbc #1
+        sta sum_step
+        lda played + 1
+        sbc #0
+        sta sum_step + 1
+:       inc sumc
+        lda sumc
+        cmp #25
+        bcc @nosum
+        lda #0
+        sta sumc
+@nosum: lda played
+        and #RING - 1
+        tax
+        eor #$80                        ; (that slot free again)
+        sta tag,x
+        txa
+        asl
+        asl
+        tay
+        ldx #0
+@p:     lda ring,y
+        cmp #$FF
+        bne :+
+        lda #0
+:       sta minp,x
+        iny
+        inx
+        cpx #MAXCAR
+        bne @p
+        inc played
+        bne :+
+        inc played + 1
+:       rts
+
+; t1:t0: a checksum of the cars.
+mp_sum: lda #0
+        sta t0
+        sta t1
+        ldx #MAXCAR * CVN - 1
+:       lda t0
+        eor cars,x
+        clc
+        adc #1
+        sta t0
+        lda t1
+        clc
+        adc cars,x
+        sta t1
+        dex
+        bpl :-
+        rts
+
+; --- the command interface (from the arena) ---------------------------------------
+uci_issue:                              ; Y:X = command (length, bytes): send it, start it
+        stx pp
+        sty pp + 1
+        ldy #0
+        lda (pp),y
+        sta mk3
+:       iny
+        lda (pp),y
+        sta UCI_CMD
+        cpy mk3
+        bne :-
+        lda #C_PUSH
+        sta UCI_CTRL
+        rts
+
+uci_ready:                              ; carry set when the command has finished
+        lda UCI_CTRL
+        tax
+        and #U_STATE
+        cmp #$10
+        beq :+
+        txa
+        and #U_BUSY
+        bne :+
+        sec
+        rts
+:       clc
+        rts
+
+uci_collect:                            ; the reply (up to 255 bytes) -> rbuf, rlen; status -> sbuf
+        lda UCI_CTRL
+        and #U_ERR
+        beq :+
+        lda #C_CLRERR
+        sta UCI_CTRL
+:       ldx #0
+@data:  lda UCI_CTRL
+        and #U_DATAAV
+        beq @stat
+        lda UCI_RESP
+        cpx #255
+        beq @data
+        sta rbuf,x
+        inx
+        bne @data
+@stat:  stx rlen
+        ldx #0
+@st:    lda UCI_CTRL
+        and #U_STATAV
+        beq @end
+        lda UCI_STAT
+        cpx #15
+        bcs @st
+        sta sbuf,x
+        inx
+        bne @st
+@end:   lda #0
+        sta sbuf,x
+        lda UCI_CTRL                    ; acknowledge (the replies here are one block)
+        and #U_STATE
+        beq @idle
+        lda #C_DACC
+        sta UCI_CTRL
+:       lda UCI_CTRL
+        and #U_DACC
+        bne :-
+@idle:  rts
+
+c_ident: .byte 2, NET_T, $01
+c_open:  .byte c_open_end - c_open - 1, NET_T, N_UDP, <RELAY_PORT, >RELAY_PORT
+         .byte RELAY_HOST, 0
+c_open_end:
+.macro PADSTR text, n                   ; ASCII, padded with $00 to n bytes
+.if .strlen(text) > 0
+        .byte text
+.endif
+        .res n - .strlen(text), 0
+.endmacro
+hello:   .byte "H", 3, "RACR"           ; version 3: GAME, NAME, GROUP, token
+         PADSTR RACER_NAME, 8
+         PADSTR RACER_GROUP, 4
+         RACER_TOKEN
+HELLO_LEN = * - hello
+hbit:    .byte 1, 1, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4  ; players' mask: the cars
+m_join:    SCR " JOINING RELAY  "      ; (the lobby's first line)
+m_wait:    SCR " WAITING        "
+m_count:   SCR " STARTING IN    "
+m_nouci:   SCR " TURN UCI ON    "
+m_nonet:   SCR " NO NETWORK     "
+m_refused: SCR " RELAY SAID NO  "
+m_taken:   SCR " NAME IS TAKEN  "
+m_desync:  SCR "     DESYNC     "
+ord_a:   SCR "SNRT"                     ; 1ST 2ND 3RD 4TH
+ord_b:   SCR "TDDH"
+msg_lap:   SCR "      LAP n     "
+msg_fin:   SCR "  FINISHED 1ST  "
+txt_lap:   SCR "LAP  "
+txt_pos:   SCR "POS   "
+txt_time0:  SCR "TIME "
+txt_stage0: SCR "STAGE "
 
 mzp:     .byte posf, pos0, pos1, pos2, spdl, spdh, platl, plath, joy
 .assert * - mzp = CVZ, error, "mzp: CVZ bytes"
@@ -6180,10 +6971,26 @@ menu_run:
         inc msel
 :       ldx msel
         lda mopt
-        bne @opts
-        txa                             ; the main lines: START GAME, OPTIONS,
-        beq @start                      ; INFORMATION
+        beq :+
+        cmp #2
+        bcc @opts
+        lda t0                          ; the lobby: fire or left leaves it
+        and #JOY_FIRE | JOY_LEFT
+        bne @lq
+        rts
+@lq:    jmp net_quit
+:       txa                             ; the main lines: START GAME,
+        bne :+                          ; MULTIPLAYER, OPTIONS, INFORMATION
+        jmp @start
+:
         dex
+        bne :+
+        lda t0                          ; MULTIPLAYER: the lobby
+        and #JOY_FIRE
+        bne @nj
+        rts
+@nj:    jmp net_join
+:       dex
         bne :+
         lda t0                          ; OPTIONS: their lines
         and #JOY_FIRE | JOY_RIGHT
@@ -6217,7 +7024,7 @@ menu_run:
         beq @r1
         lda #0
         sta mopt
-        lda #1
+        lda #2
         sta msel
         rts
 @vol:   lda t0                          ; VOLUME 0-9
@@ -6331,17 +7138,25 @@ menu_draw:
 :       lda #0
         sta mdirty
         ldx #79                         ; the lines: the main ones or the
-        lda mopt                        ; options
+        lda mopt                        ; options, or the lobby's
         bne @o
 :       lda mtpl,x
         sta mtxt,x
         dex
         bpl :-
         bmi @cur
-@o:     lda mtpl2,x
+@o:     cmp #2
+        beq @l
+:       lda mtpl2,x
         sta mtxt,x
         dex
-        bpl @o
+        bpl :-
+        bmi @cur
+@l:     lda mlob,x
+        sta mtxt,x
+        dex
+        bpl @l
+        jmp @diff
 @cur:   lda msel                        ; the cursor
         asl
         asl
@@ -8626,15 +9441,6 @@ txt_spr:
         TSPR 192, 70, 5
         TSPR 312, 22, 6                 ; score
 
-.macro SCR str
-  .repeat .strlen(str), I
-    .if .strat(str, I) >= 64
-      .byte .strat(str, I) - 64
-    .else
-      .byte .strat(str, I)
-    .endif
-  .endrepeat
-.endmacro
 txt_time:  SCR "TIME "                 ; (a race: LAP, POS; mp_new, mp_off)
 txt_stage: SCR "STAGE "
 txt_title: SCR "  RACER "
@@ -8644,27 +9450,33 @@ pal_sl:     .byte <PAL, <(PAL + 960), <(PAL + 2 * 960), <(PAL + 3 * 960)
 pal_sm:     .byte >PAL, >(PAL + 960), >(PAL + 2 * 960), >(PAL + 3 * 960)
 pal_sh:     .byte ^PAL, ^(PAL + 960), ^(PAL + 2 * 960), ^(PAL + 3 * 960)
 .ifdef RACER_MENU                       ; OPTIONS, song 2, GHOST ON, BACK, START
-mtest_t:    .byte 60, 80, 100, 110, 120, 130, 150, 160, 170, 180, 200, 230
-mtest_s:    .byte JOY_DOWN, JOY_FIRE, JOY_RIGHT, JOY_DOWN, JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_DOWN, JOY_FIRE, JOY_UP, JOY_UP, JOY_FIRE
-MTEST_N = 12
+mtest_t:    .byte 60, 70, 80, 100, 110, 120, 130, 150, 160, 170, 180, 190, 200, 230
+mtest_s:    .byte JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_RIGHT, JOY_DOWN, JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_DOWN, JOY_FIRE, JOY_UP, JOY_UP, JOY_UP, JOY_FIRE
+MTEST_N = 14
 .endif
 .ifdef RACER_INFO
-mtest_t:    .byte 100, 105, 110, 160, 220
-mtest_s:    .byte JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_RIGHT, JOY_FIRE
-MTEST_N = 5
+mtest_t:    .byte 100, 105, 110, 115, 160, 220
+mtest_s:    .byte JOY_DOWN, JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_RIGHT, JOY_FIRE
+MTEST_N = 6
+.endif
+.ifdef RACER_NET                        ; MULTIPLAYER at once
+mtest_t:    .byte 60, 70
+mtest_s:    .byte JOY_DOWN, JOY_FIRE
+MTEST_N = 2
 .endif
 ; the menu's lines (menu_draw), 16 characters each
 mtpl:       SCR " START GAME     "
+            SCR " MULTIPLAYER    "
             SCR " OPTIONS        "
             SCR " INFORMATION    "
-            SCR "                "
             SCR "                "
 mtpl2:      SCR " MUSIC          "               ; (the options)
             SCR " TURBO          "
             SCR " VOLUME         "
             SCR " GHOST          "
             SCR " BACK           "
-mmax:       .byte 2, 4                  ; the last line: main, options
+mmax:       .byte 3, 4, 0               ; the last line: main, options, the lobby
+
 song_name:  SCR "RACER  SUNSET RUSH   COAST  NIGHT  MIRAGE NEON   STORM  VICTORYNONE   "
 txt_tv:     SCR "MANUAL OFF    ON     "
 ; where each line starts on the panel (32, 48 + 16 * line): its pattern
@@ -8750,15 +9562,6 @@ msg_cpb:   SCR " CHECKPOINT +nn "
 msg_over:  SCR "    TIME  UP    "
 msg_best:  SCR " NEW BEST SCORE "
 msg_air:   SCR "    BIG  AIR    "
-; a race's (mpcode)
-ord_a:   SCR "SNRT"                     ; 1ST 2ND 3RD 4TH
-ord_b:   SCR "TDDH"
-msg_lap:   SCR "      LAP n     "
-msg_fin:   SCR "  FINISHED 1ST  "
-txt_lap:   SCR "LAP  "
-txt_pos:   SCR "POS   "
-txt_time0:  SCR "TIME "
-txt_stage0: SCR "STAGE "
 shadow_e:  .byte <128, (>128 & 3) | VICX_SW_64 | VICX_SH_8, 0, VICX_S_ON
            .word P_SHADOW
            .byte VICX_S_8BIT | VICX_S_DOUBLE, 0
@@ -9012,6 +9815,32 @@ cbank:      .res 1              ; this machine's car's colours (7 alone)
 mk:         .res 1              ; (the race's code's)
 msw:        .res 1              ; (swap_in, swap_out)
 sumv:       .res 1              ; (test: RACER_SUM's checksum)
+nst:        .res 1              ; the network: 0 none, NET_LOBBY, NET_RACE
+handle:     .res 1              ; the socket
+handle_ok:  .res 1              ; 1: open
+ns:         .res 1              ; the command in flight (NS_)
+nfs:        .res 1              ; frames since the last send
+rtog:       .res 1              ; RESULT and INPUT in turn
+rlen:       .res 1              ; the reply's length
+held:       .res 2              ; the first step not held
+played:     .res 2              ; steps played
+playing:    .res 1              ; 1: past the start's delay
+delay:      .res 1              ; steps held back (the relay's)
+sumc:       .res 1              ; steps to the next checksum
+sum_step:   .res 2              ; the checksum's step ($FFFF none)
+sum_val:    .res 2              ; (after sum_step: sent together)
+nacc:       .res 1              ; net_ticks: 25 a frame, a step each fps_sec
+mtk:        .res 1              ; a step's tick: 1 the first
+tx:         .res 2
+mk2:        .res 1
+mk3:        .res 1
+mlob:       .res 80             ; the lobby's lines
+sbuf:       .res 16             ; the reply's status
+wst:        .res 16             ; the last WRITE's
+cbuf:       .res 32             ; a command
+tag:        .res RING           ; the step each ring slot holds
+ring:       .res RING * 4       ; the steps' rows
+rbuf:       .res 256            ; a reply
 mslot:      .res 1
 mpl:        .res 1
 mlo:        .res 1
@@ -9029,7 +9858,7 @@ msg_buf:    .res 16             ; a message made up (CHECKPOINT +nn)
 .ifdef RACER_QUIT
 q_t:        .res 1
 .endif
-.if .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO)
+.if .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO) || .defined(RACER_NET)
 dbg_n:      .res 2
 .endif
 .ifdef RACER_TURBO
