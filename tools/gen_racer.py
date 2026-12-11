@@ -194,9 +194,9 @@ def palette(t):
         pal += [(0, 0, 0)] + car_bank(CAR_BODY[bank])
     for cols in (PLANTS, ROCKS, SIGNS, POSTS):
         pal += [(0, 0, 0)] + cols
-    # bank 15: the ghost car (indices 1-13, a pale see-through blue; 14 and
+    # bank 15: the ghost, the player's own car paled (indices 1-13; 14 and
     # 15 are the text's, which its trim and plate take) and the text
-    pal += [(0, 0, 0)] + [lerp(c, (160, 226, 255), 0.6) for c in car_bank(CAR_BODY[10])[:13]]
+    pal += [(0, 0, 0)] + [lerp(c, (200, 240, 255), 0.55) for c in car_bank(CAR_BODY[7])[:13]]
     pal += [TEXT_BG, TEXT_FG]
     assert len(pal) == 240, len(pal)
     return pal
@@ -898,7 +898,8 @@ def oil(u, v):
 # lamp 2.4 cars tall, a bush or a rock lower than a car.
 OBJECTS = [
     ("car", 8, 0.62, 1.0, rival),
-    ("truck", 10, 1.0, 1.0, truck),               # (racer.s: OT_CAR, OT_TRUCK the vehicles)
+    ("truck", 10, 1.0, 1.0, truck),               # (racer.s: OT_CAR to OT_PCAR the vehicles)
+    ("pcar", 7, 46 / 112, 1.0, player),           # the player's car, ahead: the ghost (bank 15), other players
     ("tree", 11, 1.15, 0.94, tree),
     ("palm", 11, 1.6, 1.0, palm),
     ("pine", 11, 1.8, 1.0, pine),

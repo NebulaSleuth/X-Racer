@@ -4279,7 +4279,7 @@ project:
         bcs @out
 :       tay                             ; its size: too small to see?
         lda o_kind,x                    ; (vehicles: their own scale)
-        cmp #OT_TRUCK + 1
+        cmp #OT_PCAR + 1
         bcs :+
         lda csz,y
         jmp @sz
@@ -5001,7 +5001,15 @@ gh_seed:
         rts
 
 ; C set when there is a ghost from this stage.
-gh_ok:  lda gh_n + 1                    ; 2 places at least
+.ifdef RACER_GHOST
+gh_ok:  lda #1                          ; (test: GHOST ON)
+        sta opt_gh
+.else
+gh_ok:
+.endif
+        lda opt_gh                      ; (GHOST ON in the options)
+        beq @no
+        lda gh_n + 1                    ; 2 places at least
         bne :+
         lda gh_n
         cmp #2
@@ -5098,6 +5106,7 @@ gh_rec: lda rec_n + 1
         inc rec_n + 1
 @r:     rts
 
+.segment "WXCODE"                       ; (MAIN is full: at $B200)
 ; Each step (objects): the ghost's object at its place now, 410 units on
 ; from its camera (where its car was), between two places by the tick.
 ghost_upd:
@@ -5223,14 +5232,16 @@ ghost_upd:
         sta o_latl + GH
         lda #1
         sta o_act + GH
-        lda #OT_CAR
-        sta o_kind + GH
+        lda #OT_PCAR                    ; (the player's car, in the ghost's
+        sta o_kind + GH                 ; colours)
         lda #15
         sta o_bank + GH
         lda #0
         sta o_flip + GH
         sta o_zf + GH
         rts
+
+.segment "HICODE"
 
 ; --- the menu -------------------------------------------------------------------
 ; Behind the demo, on a framed panel: START, SONG n (1-9, build.py's
@@ -5265,18 +5276,52 @@ menu_run:
         and #JOY_DOWN
         beq :+
         lda msel
-        cmp #4
+        ldx mopt
+        cmp mmax,x
         bcs :+
         inc msel
 :       ldx msel
-        beq @start
+        lda mopt
+        bne @opts
+        txa                             ; the main lines: START GAME, OPTIONS,
+        beq @start                      ; INFORMATION
         dex
-        beq @stage
-        dex
-        beq @turbo
-        dex
-        beq @vol
-        jmp info_enter
+        bne :+
+        lda t0                          ; OPTIONS: their lines
+        and #JOY_FIRE | JOY_RIGHT
+        beq @r1
+        lda #1
+        sta mopt
+        lda #0
+        sta msel
+        rts
+:       jmp info_enter
+@opts:  txa                             ; the options: MUSIC, TURBO, VOLUME,
+        bne :+                          ; GHOST, BACK
+        jmp @stage
+:       dex
+        bne :+
+        jmp @turbo
+:       dex
+        bne :+
+        jmp @vol
+:       dex
+        bne @back
+        lda t0                          ; GHOST ON / OFF
+        and #JOY_LEFT | JOY_RIGHT | JOY_FIRE
+        beq @r1
+        lda opt_gh
+        eor #1
+        sta opt_gh
+@r1:    rts
+@back:  lda t0                          ; BACK: the main lines, on OPTIONS
+        and #JOY_FIRE | JOY_LEFT
+        beq @r1
+        lda #0
+        sta mopt
+        lda #1
+        sta msel
+        rts
 @vol:   lda t0                          ; VOLUME 0-9
         and #JOY_LEFT
         beq :+
@@ -5387,12 +5432,19 @@ menu_draw:
 :       rts
 :       lda #0
         sta mdirty
-        ldx #79                         ; the lines
+        ldx #79                         ; the lines: the main ones or the
+        lda mopt                        ; options
+        bne @o
 :       lda mtpl,x
         sta mtxt,x
         dex
         bpl :-
-        lda msel                        ; the cursor
+        bmi @cur
+@o:     lda mtpl2,x
+        sta mtxt,x
+        dex
+        bpl @o
+@cur:   lda msel                        ; the cursor
         asl
         asl
         asl
@@ -5400,7 +5452,10 @@ menu_draw:
         tax
         lda #$3E                        ; >
         sta mtxt,x
-        lda msong                       ; the song's name: 7 characters
+        lda mopt                        ; (the options' values)
+        bne :+
+        jmp @diff
+:       lda msong                       ; the song's name: 7 characters
         asl
         asl
         asl
@@ -5409,10 +5464,21 @@ menu_draw:
         tax
         ldy #0
 :       lda song_name,x
-        sta mtxt + 16 + 9,y
+        sta mtxt + 9,y
         inx
         iny
         cpy #7
+        bne :-
+        ldx #7                          ; GHOST: OFF or ON
+        lda opt_gh
+        beq :+
+        ldx #14
+:       ldy #0
+:       lda txt_tv,x
+        sta mtxt + 48 + 9,y
+        inx
+        iny
+        cpy #3
         bne :-
         ldx #0                          ; ON, OFF or MANUAL
         lda tmode
@@ -5423,15 +5489,15 @@ menu_draw:
         ldx #7
 :       ldy #0
 :       lda txt_tv,x
-        sta mtxt + 32 + 9,y
+        sta mtxt + 16 + 9,y
         inx
         iny
         cpy #7
         bne :-
         lda volume
         ora #$30
-        sta mtxt + 48 + 9
-        ; the characters that changed
+        sta mtxt + 32 + 9
+@diff:  ; the characters that changed
         lda #0
         sta gfix                        ; (the descriptor set up yet)
         ldx #79
@@ -7671,22 +7737,28 @@ txt_sc:    SCR "    "                 ; (the score's label is its own sprite)
 pal_sl:     .byte <PAL, <(PAL + 960), <(PAL + 2 * 960), <(PAL + 3 * 960)
 pal_sm:     .byte >PAL, >(PAL + 960), >(PAL + 2 * 960), >(PAL + 3 * 960)
 pal_sh:     .byte ^PAL, ^(PAL + 960), ^(PAL + 2 * 960), ^(PAL + 3 * 960)
-.ifdef RACER_MENU
-mtest_t:    .byte 100, 130, 160, 190
-mtest_s:    .byte JOY_DOWN, JOY_RIGHT, JOY_UP, JOY_FIRE
-MTEST_N = 4
+.ifdef RACER_MENU                       ; OPTIONS, song 2, GHOST ON, BACK, START
+mtest_t:    .byte 60, 80, 100, 110, 120, 130, 150, 160, 170, 180, 200, 230
+mtest_s:    .byte JOY_DOWN, JOY_FIRE, JOY_RIGHT, JOY_DOWN, JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_DOWN, JOY_FIRE, JOY_UP, JOY_UP, JOY_FIRE
+MTEST_N = 12
 .endif
 .ifdef RACER_INFO
-mtest_t:    .byte 100, 105, 110, 115, 120, 170, 230
-mtest_s:    .byte JOY_DOWN, JOY_DOWN, JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_RIGHT, JOY_FIRE
-MTEST_N = 7
+mtest_t:    .byte 100, 105, 110, 160, 220
+mtest_s:    .byte JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_RIGHT, JOY_FIRE
+MTEST_N = 5
 .endif
 ; the menu's lines (menu_draw), 16 characters each
 mtpl:       SCR " START GAME     "
-            SCR " MUSIC          "
+            SCR " OPTIONS        "
+            SCR " INFORMATION    "
+            SCR "                "
+            SCR "                "
+mtpl2:      SCR " MUSIC          "               ; (the options)
             SCR " TURBO          "
             SCR " VOLUME         "
-            SCR " INFORMATION    "
+            SCR " GHOST          "
+            SCR " BACK           "
+mmax:       .byte 2, 4                  ; the last line: main, options
 song_name:  SCR "RACER  SUNSET RUSH   COAST  NIGHT  MIRAGE NEON   STORM  VICTORYNONE   "
 txt_tv:     SCR "MANUAL OFF    ON     "
 ; where each line starts on the panel (32, 48 + 16 * line): its pattern
@@ -7855,7 +7927,9 @@ spin_ld:    .res 1              ; the spin's frame in P_CARL/P_CARR (0: the turn
 spin_req:   .res 1              ; a copy for the IRQ to start: 1-8 a frame, 9 the turning pictures
 spin_dir:   .res 1              ; 1: the spin the other way
 dma_d:      .res 1              ; dma_go's descriptor
-msel:       .res 1              ; the menu's line, 0-3
+msel:       .res 1              ; the menu's line, 0-4
+mopt:       .res 1              ; 1: the options' lines
+opt_gh:     .res 1              ; GHOST: 1 on (off at the start)
 mprev:      .res 1              ; the stick last step (the menu)
 sstage:     .res 1              ; the stage a game starts at, 0-3
 volume:     .res 1              ; the music's volume, 0-9
