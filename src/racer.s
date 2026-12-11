@@ -61,7 +61,11 @@
 ; -debugcart):
 ;   RACER_STAGE=n   a game from stage n (0-3), its colours
 ;   RACER_DRY       no weather
-;   RACER_TUP       with RACER_PLAY: the clock 3 s at most (TIME UP, the best score)
+;   RACER_TUP=n     with RACER_PLAY: the clock n s at most (TIME UP, the best score)
+;   RACER_DET       with RACER_PLAY: no autopilot steering (the same sticks
+;                   each tick: PAL and NTSC, a game and its ghost, must agree)
+;   RACER_GHOST     with RACER_TUP: a game again at once after a best (its ghost);
+;                   with RACER_NOS: nitro only in the first
 ;   RACER_QUIT      with RACER_PLAY: RUN/STOP at a game's steps 80, 120, 160, Y at 200
 ;   RACER_NOS       with RACER_PLAY: nitro whenever a charge is left, at the top
 ;   RACER_PLAY      a game at once, driven by the autopilot (=2: into the
@@ -591,24 +595,26 @@ t_frz:  jmp t_frz
         bcc :-
         ldx fcount
         stx lastf
-        cmp #4
-        bcc :+
-        lda #3
+        cmp #7                          ; (6 frames at most: the ticks catch
+        bcc :+                          ; up after a slow step, not forever)
+        lda #6
 :       sta dt
 .ifdef RACER_STEP
         jsr step_start
 .endif
         jsr set_spt
-        PCALL collide, 1
         PCALL sticks, 2
         jsr wx_keys
         PCALL state_run, 3
         jsr q_run                       ; (RUN/STOP: quit?  Frozen while it asks)
         bcs q_frz
-        ldx dt
-:       stx t3
+        jsr ticks                       ; (fixed ticks of 1/50 s, from the frames)
+        beq q_frz
+:       txa
+        pha
         jsr physics
-        ldx t3
+        pla
+        tax
         dex
         bne :-
 q_frz:  PCALL track, 4
@@ -1461,13 +1467,7 @@ track:
         sta skyx + 2
         dex
         bne :---
-        ; the stage: the lap's quarter
-        lda pos2
-        and #3
-        cmp stage
-        beq :+
-        jsr checkpoint
-:       rts
+        rts                             ; (the stage: tick_x)
 
 ; The regions in view, from the car out: stretches of road of one grade and
 ; one curve.  For each, where it ends (a depth row, 8.8: RBH and RBL, 0 for
@@ -3304,7 +3304,7 @@ physics:
 :       dex
         bpl :--
         jsr traffic                     ; (lane changes)
-        jsr jump                        ; (over a crest at speed: in the air)
+        jsr tick_x                      ; (jumps, checkpoints, objects, hits, ghost)
         lda hit_t
         beq :+
         dec hit_t
@@ -3314,7 +3314,7 @@ physics:
         bne @nt
         inc tfr
         lda tfr
-        cmp fps_sec
+        cmp #TICK_HZ
         bcc @nt
         lda #0
         sta tfr
@@ -3341,6 +3341,7 @@ new_demo:
 new_game:
         lda #ST_PLAY
         sta state
+        jsr gh_seed                     ; (the game's dice: the ghost's game's)
         jsr reset_run
         lda #0                          ; (the panel's slots: objects again)
         sta panel_ok
@@ -3618,6 +3619,9 @@ state_run:
 ; the most room ahead.
 pilot:  lda #JOY_FIRE
         sta joy
+.ifdef RACER_DET
+        rts                             ; (test: the stick held, no steering)
+.endif
         lda #0                          ; room in each lane: the nearest car
         sta t0
         lda #$FF
@@ -3805,35 +3809,7 @@ pkey:   lda #$FF
         rts
 
 ; --- collisions ------------------------------------------------------------------------
-
-; The collision list of the frame just shown: the car's entries against an
-; object's.  A rival: the car bounces off it, slower; a roadside object:
-; a spin.
-collide:
-        lda hit_t
-        bne @no
-        VICX_P0_SET VICX_COLLIST, VICX_STEP_1
-        lda VICX_P0_DATA
-        beq @no
-        sta t0
-@pair:  lda VICX_P0_DATA
-        tax
-        lda VICX_P0_DATA
-        cpx #S_CAR
-        beq @car
-        cpx #S_CAR + 1
-        bne @nx
-@car:   sec
-        sbc #S_OBJ
-        bcc @nx
-        cmp #NOBJ
-        bcs @nx
-        tay
-        ldx ent_obj,y
-        jmp hit
-@nx:    dec t0
-        bne @pair
-@no:    rts
+; (Checked in software each tick: tick_obj.)
 
 ; Hit object X.
 hit:    inc hits
@@ -3908,8 +3884,7 @@ hit:    inc hits
 ; it stands on, its place across, its size (a new size is copied to its
 ; spare slot); then the sprite table, nearest first.
 objects:
-        PCALL spawn, 13
-        jsr hz_spawn
+        jsr ghost_upd                   ; (the ghost's place; spawning: tick_x)
         lda #0
         sta nvis
         sta nload
@@ -3930,19 +3905,8 @@ objects:
         beq @ahead
         cmp #$FF
         bne @far
-        cpx #NRIV                       ; behind
-        bcs @free
-        lda zb + 1                      ; a rival 4096 behind: far ahead again
-        cmp #$F0
-        bcs @hidden
-        jsr ahead
-        jmp @hidden
-@free:  lda #0
-        sta o_act,x
-        beq @hidden
-@far:   cpx #NRIV                       ; a rival far ahead: hidden
-        bcc @hidden
-        bcs @free
+        jmp @hidden                     ; behind (tick_obj brings a rival back
+@far:   jmp @hidden                     ; or frees the rest), far ahead
 @ahead: lda zb + 1
         cmp #>ZFAR
         bcs @hidden
@@ -3951,10 +3915,7 @@ objects:
         lda zb + 1
         sbc #>ZNEAR
         bcs :+
-        cpx #NRIV                       ; passed (ice or oil: under the car?)
-        bcc @hidden
-        jsr hz_hit
-        jmp @free
+        jmp @hidden                     ; passed (tick_obj: ice, oil)
 :       lda o_vis,x                     ; far and shown: every other step
         beq @proj                       ; (never two in a row without: where
         lda o_rr,x                      ; a crest hides the road, it would
@@ -4876,6 +4837,401 @@ hz_hit: lda lift + 1                     ; (in the air: over it)
         sta spdh
 @rts:   rts
 
+; --- fixed ticks -------------------------------------------------------------------
+; The game runs in ticks of 1/50 s, whatever the frame rate: PAL a tick a
+; frame, NTSC five ticks in six frames (the steps come every one to three
+; frames).  In a tick (physics, then tick_x): the car, the traffic, jumps,
+; checkpoints (the weather), the roadside objects and hazards placed and
+; passed, the hits (in software: the chip's collision list depends on what
+; was shown when), the clock, the ghost's recording.  Everything that rolls
+; the game's dice (rand) or decides the game is in a tick, so the same
+; ticks and sticks give the same game on any machine.  What is only to
+; look at (the drawing, the fades, lightning, the drops) may go by steps.
+TICK_HZ = 50
+
+; X = this step's ticks (Z when none): 50 a second from dt frames.
+ticks:  ldx #0
+        ldy dt
+@f:     lda tacc
+        clc
+        adc #TICK_HZ
+@t:     cmp fps_sec
+        bcc @nf
+        sbc fps_sec
+        inx
+        bne @t
+@nf:    sta tacc
+        dey
+        bne @f
+        cpx #0
+        rts
+
+; The rest of a tick, after the car and the traffic (physics).
+tick_x: jsr jump
+        lda pos2                        ; the stage: the lap's quarter
+        and #3
+        cmp stage
+        beq :+
+        jsr checkpoint
+:       jsr spawn
+        jsr hz_spawn
+        jsr tick_obj
+        lda state
+        cmp #ST_PLAY
+        bne @r
+        lda gt
+        and #15
+        bne :+
+        jsr gh_rec
+:       inc gt
+        bne @r
+        inc gt + 1
+@r:     rts
+
+; The objects this tick: a rival 4096 behind comes again far ahead; a
+; roadside object passed goes (a hazard: under the car? hz_hit); one at the
+; car (ZNEAR to ZSOFT ahead, near enough across) is hit.  Not the ghost.
+ZSOFT   = 640
+tick_obj:
+        ldx #NOBJ - 1
+@o:     lda o_act,x
+        beq @skip
+        cpx #GH
+        bne @go
+        lda gh_on
+        beq @go
+@skip:  jmp @n
+@go:    sec                             ; rel = z - pos
+        lda o_z0,x
+        sbc pos0
+        sta zb
+        lda o_z1,x
+        sbc pos1
+        sta zb + 1
+        lda o_z2,x
+        sbc pos2
+        beq @near
+        bpl @n                          ; far ahead
+        cpx #NRIV                       ; behind
+        bcs @gone
+        cmp #$FF
+        bne @back
+        lda zb + 1
+        cmp #$F0
+        bcs @n
+@back:  jsr ahead                       ; (keeps X)
+        jmp @n
+@near:  lda zb
+        cmp #<ZNEAR
+        lda zb + 1
+        sbc #>ZNEAR
+        bcs @at
+        cpx #NRIV                       ; passed: a rival drives on
+        bcc @n
+        jsr hz_hit                      ; (keeps X)
+@gone:  lda #0
+        sta o_act,x
+        sta o_vis,x
+        lda #$FF
+        sta o_size,x
+        bne @n
+@at:    lda zb
+        cmp #<ZSOFT
+        lda zb + 1
+        sbc #>ZSOFT
+        bcs @n
+        lda hit_t
+        bne @n
+        lda o_kind,x
+        cmp #OT_ICE
+        bcs @n
+        sec                             ; |lat - plat|
+        lda o_latl,x
+        sbc platl
+        sta t0
+        lda o_lath,x
+        sbc plath
+        bpl :+
+        eor #$FF
+        sta t1
+        lda t0
+        eor #$FF
+        sta t0
+        lda t1
+:       bne @n
+        lda #88                         ; (a car or truck: 88 across, the rest 70)
+        cpx #NRIV
+        bcc :+
+        lda #70
+:       cmp t0
+        bcc @n
+        beq @n
+        stx ob                          ; (hit: X lost)
+        jsr hit
+        ldx ob
+@n:     dex
+        bmi :+
+        jmp @o
+:       rts
+
+; --- the ghost ---------------------------------------------------------------------
+; A game is recorded (every 16 ticks: the camera's place, 3 bytes, and the
+; car's across / 8) into one of two 4 KB buffers (the loader's, free once
+; the data is in), 1024 places: 5.4 minutes.  A game with a new best score
+; becomes the ghost: in the next game from the same stage it drives again,
+; in object GH (the panel's slot in the menu: so only in a game), between
+; its places by the tick, a pale car (bank 15) that hits nothing.
+GH      = NOBJ - 1
+GH_A    = $6100
+GH_B    = $7100
+GH_MAX  = 1024
+.assert GH_B + GH_MAX * 4 <= __BSS_RUN__, error, "the ghost's buffers run into the variables"
+
+; Before a game: its dice (seed) from the ghost's game when there is a
+; ghost from this stage (the same traffic and weather), else anew.
+gh_seed:
+        jsr gh_ok
+        bcc :+
+        lda gh_sd
+        bne @s
+:       jsr vrand
+        ora #1                          ; (0 would stay 0)
+@s:     sta seed
+        sta rec_sd
+        rts
+
+; C set when there is a ghost from this stage.
+gh_ok:  lda gh_n + 1                    ; 2 places at least
+        bne :+
+        lda gh_n
+        cmp #2
+        bcc @no
+:       lda gh_st
+        cmp sstage
+        bne @no
+        sec
+        rts
+@no:    clc
+        rts
+
+; A game's start: record into the buffer the ghost does not use; the ghost
+; on if there is one from this stage (its object kept from the rest).
+gh_new: lda #0
+        sta gt
+        sta gt + 1
+        sta rec_n
+        sta rec_n + 1
+        sta gh_on
+        lda #>GH_A
+        ldx gh_bh
+        cpx #>GH_A
+        bne :+
+        lda #>GH_B
+:       sta rec_bh
+        jsr gh_ok
+        bcc @no
+        lda #1
+        sta gh_on
+        lda #GH
+        sta onmax
+        lda #0
+        sta o_act + GH
+        sta o_vis + GH
+        lda #$FF
+        sta o_size + GH
+@no:    rts
+
+; The game over: a new best (C set): this game the ghost.  The ghost off.
+gh_end: bcc :+
+        lda rec_bh
+        sta gh_bh
+        lda rec_n
+        sta gh_n
+        lda rec_n + 1
+        sta gh_n + 1
+        lda sstage
+        sta gh_st
+        lda rec_sd
+        sta gh_sd
+:       lda #0
+        sta gh_on
+        sta o_act + GH
+        sta o_vis + GH
+        rts
+
+; Every 16 ticks of a game: the place.
+gh_rec: lda rec_n + 1
+        cmp #>GH_MAX
+        bcs @r
+        lda rec_n                       ; ptr = the buffer + rec_n * 4
+        asl
+        sta ptr
+        lda rec_n + 1
+        rol
+        asl ptr
+        rol
+        adc rec_bh
+        sta ptr + 1
+        lda platl                       ; across / 8
+        sta t0
+        lda plath
+        ldx #3
+:       cmp #$80
+        ror
+        ror t0
+        dex
+        bne :-
+        ldy #0
+        lda pos0
+        sta (ptr),y
+        iny
+        lda pos1
+        sta (ptr),y
+        iny
+        lda pos2
+        sta (ptr),y
+        iny
+        lda t0
+        sta (ptr),y
+        inc rec_n
+        bne @r
+        inc rec_n + 1
+@r:     rts
+
+; Each step (objects): the ghost's object at its place now, 410 units on
+; from its camera (where its car was), between two places by the tick.
+ghost_upd:
+        lda gh_on
+        bne :+
+        rts
+:       lda gt + 1                      ; i = gt / 16
+        sta t1
+        lda gt
+        lsr t1
+        ror
+        lsr t1
+        ror
+        lsr t1
+        ror
+        lsr t1
+        ror
+        sta t0
+        clc                             ; the last pair?  i + 1 < gh_n
+        adc #1
+        tay
+        lda t1
+        adc #0
+        cmp gh_n + 1
+        bcc @ok
+        bne @end
+        cpy gh_n
+        bcc @ok
+@end:   lda #0                          ; (its game ran out)
+        sta o_act + GH
+        sta o_vis + GH
+        rts
+@ok:    lda t0                          ; ptr = the ghost's buffer + i * 4
+        asl
+        sta ptr
+        lda t1
+        rol
+        asl ptr
+        rol
+        adc gh_bh
+        sta ptr + 1
+        lda gt                          ; mB = the tick in between (0-15)
+        and #15
+        sta mB
+        lda #0
+        sta mB + 1
+        ldy #4                          ; mA = the step along (16 bits)
+        lda (ptr),y
+        ldy #0
+        sec
+        sbc (ptr),y
+        sta mA
+        ldy #5
+        lda (ptr),y
+        ldy #1
+        sbc (ptr),y
+        sta mA + 1
+        jsr mul16                       ; z = place + step * t / 16 + 410
+        lda mR + 1
+        sta t1
+        lda mR
+        ldx #4
+:       lsr t1
+        ror
+        dex
+        bne :-
+        ldy #0
+        clc
+        adc (ptr),y
+        sta t0
+        iny
+        lda (ptr),y
+        adc t1
+        sta t1
+        iny
+        lda (ptr),y
+        adc #0
+        sta t2
+        clc
+        lda t0
+        adc #<410
+        sta o_z0 + GH
+        lda t1
+        adc #>410
+        sta o_z1 + GH
+        lda t2
+        adc #0
+        sta o_z2 + GH
+        ldy #7                          ; across: (16 a + (b - a) t) / 2, a and
+        lda (ptr),y                     ; b the places' across / 8
+        ldy #3
+        sec
+        sbc (ptr),y
+        sta mA
+        ldx #0
+        cmp #$80
+        bcc :+
+        dex
+:       stx mA + 1
+        jsr mul16
+        ldy #3                          ; 16 a
+        lda (ptr),y
+        ldx #0
+        cmp #$80
+        bcc :+
+        dex
+:       stx t1
+        ldx #4
+:       asl
+        rol t1
+        dex
+        bne :-
+        clc
+        adc mR
+        sta t0
+        lda t1
+        adc mR + 1
+        cmp #$80
+        ror
+        ror t0
+        sta o_lath + GH
+        lda t0
+        sta o_latl + GH
+        lda #1
+        sta o_act + GH
+        lda #OT_CAR
+        sta o_kind + GH
+        lda #15
+        sta o_bank + GH
+        lda #0
+        sta o_flip + GH
+        sta o_zf + GH
+        rts
+
 ; --- the menu -------------------------------------------------------------------
 ; Behind the demo, on a framed panel: START, SONG n (1-9, build.py's
 ; RACER_SONGS), TURBO (or 1 MHZ; MANUAL where the Ultimate's turbo
@@ -5796,7 +6152,7 @@ lt_r:   rts
         lda #0
         sta lforce
         beq @hit
-:       jsr rand
+:       jsr vrand
         cmp #3
         bcs lt_r
 @hit:   lda #5
@@ -6360,6 +6716,7 @@ nos_new:
         lda pos1                        ; (the block driven from)
         and #$FC
         sta sc_b
+        jsr gh_new                      ; (the ghost, the recording)
         jsr weather_set
         ldx #0                          ; the SCORE label: 8 glyphs to LBL_V
 @lbl:   stx sc_x
@@ -6439,10 +6796,10 @@ nos_step:
         rts
 :       jsr sc_dist                     ; (the score's distance)
 .ifdef RACER_TUP
-        lda tsec                        ; (test: 3 s at most: TIME UP soon)
-        cmp #4
+        lda tsec                        ; (test: RACER_TUP s at most: TIME UP soon)
+        cmp #RACER_TUP + 1
         bcc :+
-        lda #3
+        lda #RACER_TUP
         sta tsec
 :
 .endif
@@ -6473,9 +6830,14 @@ nos_step:
         bne @go
 @tap:
 .ifdef RACER_NOS
+  .ifdef RACER_GHOST
+        lda gh_on                       ; (test: not against the ghost)
+        bne :+
+  .endif
         lda spdh                        ; (test: at the top, at once)
         cmp #>MAXSPD - 1
         bcs @go
+:
 .endif
         lda joy
         and #JOY_FIRE
@@ -6552,6 +6914,8 @@ q_run:  lda state
         beq :+
         lda #0
         sta qmode
+        clc                             ; (not this game: the ghost off)
+        jsr gh_end
         jsr new_demo                    ; back to the menu
         clc
         rts
@@ -6666,10 +7030,17 @@ sc_over:
         sta best,x
         dex
         bpl :-
+        sec                             ; (this game: the ghost)
+        jsr gh_end
+.ifdef RACER_GHOST
+        jsr new_game                    ; (test: a game again, at once)
+.endif
         lda #<msg_best
         ldx #>msg_best
         jmp message
-@over:  lda #<msg_over
+@over:  clc
+        jsr gh_end
+        lda #<msg_over
         ldx #>msg_over
         jmp message
 
@@ -7621,6 +7992,16 @@ air:        .res 1              ; jumps: frames in the air (0: on the road)
 lift:       .res 2              ; the car's height over the road (8.8)
 vz:         .res 2              ; its rise a frame (8.8, signed)
 land_t:     .res 1              ; frames of the landing's bump
+tacc:       .res 1              ; ticks: 50 a frame, a tick each fps_sec
+gt:         .res 2              ; ticks of this game
+rec_n:      .res 2              ; the recording: places so far
+rec_bh:     .res 1              ; its buffer (high byte)
+gh_on:      .res 1              ; 1: the ghost drives (GH)
+gh_n:       .res 2              ; the ghost: its places (0: none)
+gh_bh:      .res 1              ; its buffer
+gh_st:      .res 1              ; the stage its game started at
+gh_sd:      .res 1              ; its game's dice (seed)
+rec_sd:     .res 1              ; this game's
 sc_x:       .res 1
 qmode:      .res 1              ; 1: QUIT GAME? asks, the game frozen
 cp_n:       .res 1              ; checkpoints passed this game (to 8)

@@ -194,7 +194,10 @@ def palette(t):
         pal += [(0, 0, 0)] + car_bank(CAR_BODY[bank])
     for cols in (PLANTS, ROCKS, SIGNS, POSTS):
         pal += [(0, 0, 0)] + cols
-    pal += [(0, 0, 0)] * 14 + [TEXT_BG, TEXT_FG]
+    # bank 15: the ghost car (indices 1-13, a pale see-through blue; 14 and
+    # 15 are the text's, which its trim and plate take) and the text
+    pal += [(0, 0, 0)] + [lerp(c, (160, 226, 255), 0.6) for c in car_bank(CAR_BODY[10])[:13]]
+    pal += [TEXT_BG, TEXT_FG]
     assert len(pal) == 240, len(pal)
     return pal
 
