@@ -3315,7 +3315,9 @@ new_game:
         jsr weather_set
         lda #0
         jsr layout
-        lda #27                         ; (a stage: about 21 s at the top)
+        lda #60                         ; (a stage: about 21 s at the top;
+                                        ; 60 for now, easy, to try the later
+                                        ; stages)
         sta tsec
         lda #<msg_go
         ldx #>msg_go
@@ -3461,7 +3463,7 @@ checkpoint:
         bne @fade
         lda tsec
         clc
-        adc #16
+        adc #30                         ; (16 when it gets hard again)
         cmp #100
         bcc :+
         lda #99
