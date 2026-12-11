@@ -61,7 +61,6 @@
 ; -debugcart):
 ;   RACER_STAGE=n   a game from stage n (0-3), its colours
 ;   RACER_DRY       no weather
-;   RACER_RAIN      heavy rain in every stage
 ;   RACER_TUP       with RACER_PLAY: the clock 3 s at most (TIME UP, the best score)
 ;   RACER_QUIT      with RACER_PLAY: RUN/STOP at a game's steps 80, 120, 160, Y at 200
 ;   RACER_NOS       with RACER_PLAY: nitro whenever a charge is left, at the top
@@ -130,8 +129,6 @@ WX_V    = FONT4_V               ; in a game: the falling weather's pattern
 BOLT_V  = $0DE00                ; lightning's bolt, 16x64 4-bit (after the HUD)
 P_BOLT  = BOLT_V / 32
 P_WX    = WX_V / 32
-BEAM_V  = OBJ_V + (NOBJ - 1) * 4096      ; at night: a headlight's beam, in the
-P_BEAM  = BEAM_V / 32                   ; last object's slots (onmax: NOBJ - 1)
 LBL_V   = $0FE00                ; in a game: the SCORE label, 64x8 8-bit (the
 P_LBL   = LBL_V / 32            ; menu font's last 512 bytes; the weather's
                                 ; patterns end at $FE00)
@@ -168,9 +165,8 @@ S_OBJ   = 15                    ; objects, nearest first
 NOBJ    = 16
 NRIV    = 7                     ; objects 0-6 are the traffic (cars, trucks)
 S_BOLT  = S_OBJ + NOBJ          ; 31: lightning's bolt (behind the rest)
-S_BEAM  = S_BOLT + 1            ; 32-35: the headlights' beams at night
-S_DROP  = S_BEAM + 4            ; 36-: the weather's drops, as many as the
-NDROP   = 60                    ; chip has entries for (dmax; the C64U: 28)
+S_DROP  = S_BOLT + 1            ; 32-: the weather's drops, as many as the
+NDROP   = 64                    ; chip has entries for (dmax; the C64U: 32)
 NSPR    = S_DROP + NDROP        ; 96: the table's room
 
 G_PLAYER = %0001
@@ -5609,13 +5605,6 @@ weather_set:
         sta wkind                       ; (test: no weather)
         jmp wx_road
 .endif
-.ifdef RACER_RAIN
-        lda #1                          ; (test: heavy rain)
-        sta wkind
-        lda #2
-        sta wlevel
-        jmp wx_load
-.endif
         ldx stage
         lda wx_stage,x
         sta wkind
@@ -6356,7 +6345,6 @@ nos_new:
         lda pos1                        ; (the block driven from)
         and #$FC
         sta sc_b
-        jsr beams_set                   ; (the night's headlights)
         jsr weather_set
         ldx #0                          ; the SCORE label: 8 glyphs to LBL_V
 @lbl:   stx sc_x
@@ -6426,8 +6414,7 @@ nos_cp: lda nos_n
         cmp #NOS_MAX
         bcs :+
         inc nos_n
-:       jsr beams_set
-        jmp weather_set
+:       jmp weather_set
 
 ; Each step of a game: a double tap of fire (a press at most NOS_TAP
 ; frames after a release, when moving) or the key N fires a charge.
@@ -6703,115 +6690,6 @@ krow:   ldx #$FF
         rts
 .endif
 
-; The night (stage 4): the headlights' beam into the last object's slots
-; (that object out, onmax one less); other stages: every object again.
-beams_set:
-        ldx stage
-        cpx #3
-        beq :+
-        lda #NOBJ
-        sta onmax
-        rts
-:       lda #0
-        sta o_act + NOBJ - 1
-        sta o_vis + NOBJ - 1
-        lda #$FF
-        sta o_size + NOBJ - 1
-        lda #NOBJ - 1
-        sta onmax
-        XRAM_TO_VRAM BEAM, BEAM_V, BEAM_LEN
-        rts
-
-; Each step: the beams (entries S_BEAM to S_BEAM + 3: the left beam's top
-; and bottom, the right's, mirrored), at night in a game, not in a spin:
-; two cones of light ahead of the lamps, leaning with the steering; behind
-; the car and the traffic.
-BEAMO   = S_BEAM * 8 - 256          ; (the entries past the table's first page:
-.assert BEAMO >= 0 && BEAMO + 32 <= 256, error, "the beams' entries"   ; through gp)
-beams:  lda spt
-        sta gp
-        ldx spt + 1
-        inx
-        stx gp + 1
-        lda #0
-        ldy #BEAMO + 3 * 8 + VICX_S_YH
-:       sta (gp),y                      ; all four off
-        tax
-        tya
-        sec
-        sbc #8
-        tay
-        txa
-        bcs :-
-        lda state
-        cmp #ST_DEMO
-        beq @no
-        lda stage
-        cmp #3
-        bne @no
-        lda onmax                       ; (the beam loaded)
-        cmp #NOBJ
-        beq @no
-        lda crash
-        bne @no
-        ldx #0                          ; lean: the stick
-        lda joy
-        and #JOY_LEFT
-        beq :+
-        ldx #<-10
-:       lda joy
-        and #JOY_RIGHT
-        beq :+
-        ldx #10
-:       stx t0
-        lda scr_h                       ; the top's y: the foot behind the car
-        sec
-        sbc #166
-        sta t1
-        ldx #3
-@e:     txa                             ; entry x: gp + BEAMO + x * 8
-        asl
-        asl
-        asl
-        adc #BEAMO
-        tay
-        lda beam_x,x
-        clc
-        adc t0
-        sta (gp),y
-        iny
-        lda beam_xh,x
-        sta (gp),y
-        iny
-        lda beam_y,x
-        clc
-        adc t1
-        sta (gp),y
-        iny
-        lda #VICX_S_ON
-        sta (gp),y
-        iny
-        lda beam_pl,x
-        sta (gp),y
-        iny
-        lda beam_ph,x
-        sta (gp),y
-        iny
-        lda #7 | VICX_S_DOUBLE
-        sta (gp),y
-        iny
-        lda #0
-        sta (gp),y
-        dex
-        bpl @e
-@no:    rts
-beam_x:  .byte 64, 64, 192, 192
-beam_xh: .byte VICX_SW_64 | VICX_SH_64, VICX_SW_64 | VICX_SH_64
-         .byte VICX_SW_64 | VICX_SH_64 | VICX_S_FLIPX, VICX_SW_64 | VICX_SH_64 | VICX_S_FLIPX
-beam_y:  .byte 0, 64, 0, 64
-beam_pl: .byte <P_BEAM, <(P_BEAM + 64), <P_BEAM, <(P_BEAM + 64)
-beam_ph: .byte >P_BEAM, >(P_BEAM + 64), >P_BEAM, >(P_BEAM + 64)
-
 ; Each frame of driving (physics): nitro's pull while it burns (a bump
 ; ends it), else not past the top speed (eased back to it after a burn).
 nos_lim:
@@ -6854,7 +6732,6 @@ nos_lim:
 ; Each step (hud): text sprite 2, NOS and a star a charge, in a game
 ; (blinking while it burns); off in the demo.
 nos_hud:
-        jsr beams                       ; (and the night's beams)
         ldy #2 * 8 + 7
 :       lda txt_spr,y
         sta (spt),y

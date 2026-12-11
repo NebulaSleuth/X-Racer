@@ -41,7 +41,6 @@ a PNG of each picture to look at.
   racer_panel2.bin    the same panel without the title (the INFORMATION pages)
   racer_wx.bin        the weather's drops: four rain 16x32, four snow 16x16
   racer_bolt.bin      lightning's bolt, 16x64 4-bit
-  racer_beam.bin      a headlight's beam at night, 64x128 4-bit (two patterns)
   racer_wet.bin       the road's colours (16-47) wet and snowy, by stage
   racer_flash.bin     lightning: the night stage's colours 16-111 lit up
   racer_gen.inc       the sizes and where each object's patterns are, for
@@ -1041,40 +1040,6 @@ def logo(text="RACER"):
     return out
 
 
-def beam():
-    """The left headlight's beam, 64x128 in the car's bank (two 64x64
-    patterns, top then bottom; shown at double width, the right beam its
-    mirror image): from the lamp (low right) straight ahead, so in
-    perspective leaning in towards the road's vanishing point; a pool of
-    light just ahead of the car, narrowing and fading into the distance.
-    Stippled (error diffusion, so the road shows through: VIC-X has no
-    blending) in a pale grey, a little whiter in the brightest part."""
-    h = 128
-    dens = [[0.0] * 64 for _ in range(h)]
-    for y in range(h):
-        u = 1 - y / (h - 1)                         # 0 at the lamp, 1 far off
-        cx = 45 + 15 * u ** 0.8                     # the beam's middle
-        hw = 3 + 15 * min(1.0, u / 0.3) * (1 - 0.6 * u)
-        lum = 0.8 * min(1.0, u / 0.12) * (1 - u) ** 1.8
-        for x in range(64):
-            d = abs(x - cx) / hw
-            if d < 1:
-                dens[y][x] = lum * (1 - d * d)
-    img = [[0] * 64 for _ in range(h)]
-    for y in range(h):
-        for x in range(64):
-            v = dens[y][x]
-            q = 1.0 if v > 0.5 else 0.0
-            if q:
-                img[y][x] = WHT if v > 0.85 else CHR
-            e = v - q
-            for dx, dy, w in ((1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1)):
-                xx, yy = x + dx, y + dy
-                if 0 <= xx < 64 and yy < h:
-                    dens[yy][xx] += e * w / 16
-    return img
-
-
 def bolt():
     """A lightning bolt, 16x64 in the car's bank (shown at double width):
     a jagged white core in zigzag strokes with a pale glow, from the
@@ -1280,8 +1245,6 @@ def main():
     open(os.path.join(out, "racer_car.bin"), "wb").write(car)
     open(os.path.join(out, "racer_bolt.bin"), "wb").write(
         pack4([v for row in bolt() for v in row], 7))
-    open(os.path.join(out, "racer_beam.bin"), "wb").write(
-        pack4([v for row in beam() for v in row], 7))
     open(os.path.join(out, "racer_wx.bin"), "wb").write(
         b"".join(pack4([v for row in img for v in row], 7) for img in weather()))
     pimg, corner, edge = panel()
