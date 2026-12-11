@@ -59,6 +59,7 @@
 ;
 ; Test builds (VICX_DEMO_DEFS; the exit code comes through VICE's
 ; -debugcart):
+;   RACER_TUP       with RACER_PLAY: the clock 3 s at most (TIME UP, the best score)
 ;   RACER_QUIT      with RACER_PLAY: RUN/STOP at a game's steps 80, 120, 160, Y at 200
 ;   RACER_NOS       with RACER_PLAY: nitro whenever a charge is left, at the top
 ;   RACER_PLAY      a game at once, driven by the autopilot (=2: into the
@@ -3555,9 +3556,7 @@ state_run:
         sta state
         lda #0
         sta state_t
-        lda #<msg_over
-        ldx #>msg_over
-        jsr message
+        jsr sc_over                     ; TIME UP, or NEW BEST SCORE
         jmp @msg
 @nplay: cmp #ST_OVER
         bne @demo
@@ -4122,7 +4121,8 @@ objects:
 :       rts
 
 ; Rival X again, 18400-22300 ahead of the car.
-ahead:  jsr rand
+ahead:  jsr sc_pass                     ; (points for passing it)
+        jsr rand
         and #$0F
         clc
         adc #$48
@@ -6325,6 +6325,12 @@ nos_new:
         lda #0
         sta qmode
         sta cp_n
+        sta score
+        sta score + 1
+        sta score + 2
+        lda pos1                        ; (the block driven from)
+        and #$FC
+        sta sc_b
         jmp weather_set
 
 ; A checkpoint in a game: the time it gives, CP_T0 s at the first, CP_DT
@@ -6368,6 +6374,9 @@ cp_time:
         lda #<msg_buf
         ldx #>msg_buf
         jsr message
+        lda #SC_CP_LO                   ; and its points
+        ldx #SC_CP_MID
+        jsr sc_add
         ; falls into nos_cp
 
 ; A checkpoint: a charge more, then the stage's weather.
@@ -6383,7 +6392,16 @@ nos_step:
         lda qmode                       ; (not while QUIT? asks: N is no)
         beq :+
         rts
-:       lda crash                       ; (a spin ends the burn)
+:       jsr sc_dist                     ; (the score's distance)
+.ifdef RACER_TUP
+        lda tsec                        ; (test: 3 s at most: TIME UP soon)
+        cmp #4
+        bcc :+
+        lda #3
+        sta tsec
+:
+.endif
+        lda crash                       ; (a spin ends the burn)
         beq :+
         lda #0
         sta nos_t
@@ -6506,6 +6524,106 @@ q_run:  lda state
         sta msg_t
         sec
         rts
+
+; --- the score -------------------------------------------------------------------
+; Six BCD digits (score, score + 2 the highest), in a game only: SC_BLK a
+; block of road driven (1024 units), a car passed SC_CAR, a truck
+; SC_TRUCK (when it falls far behind: once, however often it was passed),
+; a checkpoint SC_CP.  From the game's state alone (the same everywhere,
+; for a high-score table over the network, later).
+SC_BLK    = $10                 ; (BCD)
+SC_CP_LO  = $00                 ; 1000
+SC_CP_MID = $10
+
+; Add A (the low two digits) and X (the middle two), BCD.  Uses A, X.
+sc_add: ldy state
+        cpy #ST_PLAY
+        bne @no
+        php                             ; (decimal mode: the IRQs must not
+        sei                             ; run in it)
+        sed
+        clc
+        adc score
+        sta score
+        txa
+        adc score + 1
+        sta score + 1
+        lda #0
+        adc score + 2
+        sta score + 2
+        bcc :+
+        lda #$99                        ; (999999 at most)
+        sta score
+        sta score + 1
+        sta score + 2
+:       plp
+@no:    rts
+
+; Each step: a new block driven.
+sc_dist:
+        lda pos1
+        and #$FC
+        cmp sc_b
+        beq :+
+        sta sc_b
+        lda #SC_BLK
+        ldx #0
+        jmp sc_add
+:       rts
+
+; Rival X passed (it fell far behind).  Keeps X.
+sc_pass:
+        stx sc_x
+        ldy o_kind,x
+        lda sc_plo,y
+        ldx sc_pmid,y
+        jsr sc_add
+        ldx sc_x
+        rts
+sc_plo:  .byte $50, $00         ; a car 50, a truck 100
+sc_pmid: .byte $00, $01
+
+; The HUD's score: six digits after SC.
+sc_hud: ldx #2
+        ldy #0
+:       lda score,x
+        lsr
+        lsr
+        lsr
+        lsr
+        ora #$30
+        sta HUDTXT + 50,y
+        iny
+        lda score,x
+        and #$0F
+        ora #$30
+        sta HUDTXT + 50,y
+        iny
+        dex
+        bpl :-
+        rts
+
+; TIME UP: a new best score says so.
+sc_over:
+        ldx #2                          ; score > best?
+:       lda score,x
+        cmp best,x
+        bne :+
+        dex
+        bpl :-
+        bmi @over                       ; (the same)
+:       bcc @over
+        ldx #2
+:       lda score,x
+        sta best,x
+        dex
+        bpl :-
+        lda #<msg_best
+        ldx #>msg_best
+        jmp message
+@over:  lda #<msg_over
+        ldx #>msg_over
+        jmp message
 
 ; The keyboard's rows down in column A (0 bits), as 1 bits.  Uses X.
 .ifdef RACER_QUIT
@@ -6716,57 +6834,7 @@ hud:    jsr nos_hud                     ; (nitro's charges)
         sta HUDTXT + 48,y
         dey
         bpl :-
-        ; score: the blocks driven from the stage started at, five digits
-        lda pos2
-        sec
-        sbc sstage
-        sta t2
-        lda pos1
-        lsr
-        lsr
-        sta t0
-        lda t2
-        asl
-        asl
-        asl
-        asl
-        asl
-        asl
-        ora t0
-        sta t0
-        lda t2
-        lsr
-        lsr
-        sta t1
-        lda state
-        cmp #ST_DEMO
-        bne :+
-        lda #0
-        sta t0
-        sta t1
-:       ldy #0
-@dig:   ldx #0
-:       lda t0
-        sec
-        sbc dec_lo,y
-        sta t2
-        lda t1
-        sbc dec_hi,y
-        bcc :+
-        sta t1
-        lda t2
-        sta t0
-        inx
-        bne :-
-:       txa
-        ora #$30
-        sta HUDTXT + 51,y
-        iny
-        cpy #4
-        bne @dig
-        lda t0
-        ora #$30
-        sta HUDTXT + 55
+        jsr sc_hud                      ; the score: six digits
 @chars: ; changed characters: 16 places a step, at most four blits (all
         ; places and 16 blits for a few steps after the layout changed)
         ldy #16
@@ -6931,8 +6999,6 @@ buf_exl: .byte >EXL0, >EXL1
 buf_exh: .byte >EXH0, >EXH1
 buf_eyl: .byte >EYL0, >EYL1
 buf_spr: .byte >SPRTAB0, >SPRTAB1
-dec_lo:  .byte <10000, <1000, <100, <10
-dec_hi:  .byte >10000, >1000, >100, >10
 ; the car's pictures: straight, left, right (the right is the left
 ; mirrored), a spin's frame, a spin's frame mirrored
 car_p0:  .byte <P_CAR0, <P_CARL, <P_CARR, <P_CARL, <P_CARR
@@ -7089,6 +7155,7 @@ panel_tab:
 msg_go:    SCR "    GO  GO  GO  "
 msg_cpb:   SCR " CHECKPOINT +nn "
 msg_over:  SCR "    TIME  UP    "
+msg_best:  SCR " NEW BEST SCORE "
 msg_nos:   SCR "     NITRO      "
 msg_quit:  SCR "QUIT GAME?  Y/N "
 txt_nos:   SCR "NOS"
@@ -7241,7 +7308,8 @@ hit_t:      .res 1              ; no hits for a while after one
 stk:        .res 1
 fire_prev:  .res 1
 msg_t:      .res 1
-score:      .res 2
+score:      .res 3              ; the game's score, BCD (6 digits)
+best:       .res 3              ; the best since power-on
 tgt:        .res 2
 tlane:      .res 1
 room:       .res 3
@@ -7296,6 +7364,8 @@ tap_t:      .res 1              ; frames left for a double tap's press
 f_was:      .res 1              ; fire as last step
 n_was:      .res 1              ; N as last step
 s_was:      .res 1              ; RUN/STOP as last step
+sc_b:       .res 1              ; the score: the block last counted (pos1 & $FC)
+sc_x:       .res 1
 qmode:      .res 1              ; 1: QUIT GAME? asks, the game frozen
 cp_n:       .res 1              ; checkpoints passed this game (to 8)
 cp_b:       .res 1              ; the time this one gives
