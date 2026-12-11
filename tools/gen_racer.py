@@ -40,6 +40,7 @@ a PNG of each picture to look at.
                       lines are blitted onto it at run time)
   racer_panel2.bin    the same panel without the title (the INFORMATION pages)
   racer_wx.bin        the falling weather: rain and snow, 64x64 4-bit each
+  racer_flash.bin     lightning: the night stage's colours 16-111 lit up
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
 """
@@ -100,13 +101,13 @@ THEMES = {
         cloud=((190, 200, 216), (250, 252, 255)),
         far=((140, 150, 176), (250, 252, 255)), near=((40, 70, 64), (90, 120, 110)),
         ground=((214, 222, 236), (240, 244, 250))),
-    "dusk": dict(
-        grass=((60, 92, 70), (44, 72, 58)), kerb=((230, 60, 120), (220, 210, 230)),
-        asphalt=((84, 76, 96), (72, 64, 84)), lane=(240, 220, 160), edge=(230, 220, 240),
-        sky=[(0, (40, 20, 80)), (0.55, (190, 70, 120)), (1, (255, 176, 96))],
-        cloud=((140, 70, 120), (255, 170, 150)),
-        far=((70, 40, 90), (150, 80, 130)), near=((30, 30, 56), (64, 56, 90)),
-        ground=((50, 70, 60), (120, 100, 110))),
+    "dusk": dict(                                   # (now a stormy night)
+        grass=((26, 46, 40), (18, 36, 32)), kerb=((160, 40, 80), (150, 150, 170)),
+        asphalt=((52, 52, 64), (44, 44, 56)), lane=(210, 200, 130), edge=(200, 200, 220),
+        sky=[(0, (6, 8, 26)), (0.6, (18, 24, 62)), (1, (44, 50, 96))],
+        cloud=((34, 38, 66), (76, 80, 118)),
+        far=((22, 24, 48), (48, 50, 86)), near=((12, 16, 26), (28, 34, 48)),
+        ground=((22, 36, 32), (44, 56, 64))),
 }
 
 # sprite banks: 15 colours each (index 1-15); index 1 is every bank's outline
@@ -1038,6 +1039,9 @@ def main():
     print(f"sky: {n} tiles ({len(tb)} bytes)")
 
     open(os.path.join(out, "racer_pal.bin"), "wb").write(b"".join(pal_bytes(p) for p in pals))
+    # lightning in the night stage: its road and sky colours (16-111) lit up
+    flash = [lerp(c, (215, 220, 255), 0.62) for c in pals[3][:96]]
+    open(os.path.join(out, "racer_flash.bin"), "wb").write(pal_bytes(flash))
     fade = bytearray()
     for t in range(4):
         a, b = pals[t][:96], pals[(t + 1) % 4][:96]

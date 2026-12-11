@@ -5583,9 +5583,57 @@ wx_pos: ldx #5
         bpl :-
         rts
 
+; Lightning in the night stage (stage 4): now and then (1 step in 80) its
+; colours lit up (FLASH) for 2 steps, then back (PAL), not while a fade
+; runs (descriptor 0, its source changed and run again).
+lightning:
+        lda fade_t
+        beq :+
+        lda #0                          ; (a fade: it sets the colours)
+        sta lflash
+lt_r:   rts
+:       lda lflash
+        beq @new
+        dec lflash
+        bne lt_r
+        lda #<(PAL + 3 * 960)           ; out: the stage's own colours
+        ldx #>(PAL + 3 * 960)
+        ldy #^(PAL + 3 * 960)
+        jmp pal_src
+@new:   lda stage
+        cmp #3
+        bne lt_r
+        jsr rand
+        cmp #3
+        bcs lt_r
+        lda #2
+        sta lflash
+        lda #<FLASH
+        ldx #>FLASH
+        ldy #^FLASH
+        ; falls into pal_src
+; The stage colours (16-111) from XRAM Y:X:A, by descriptor 0.
+pal_src:
+        sta t0
+        stx t1
+        sty t2
+        XRAM_TO_VRAM PAL, VICX_PALETTE + 16 * 4, 96 * 4
+        VICX_P0_SET VICX_DMADESC + 2, VICX_STEP_1
+        lda t0
+        sta VICX_P0_DATA
+        lda t1
+        sta VICX_P0_DATA
+        lda t2
+        sta VICX_P0_DATA
+        lda #0
+        jsr dma_go
+        DMA_WAIT
+        rts
+
 ; Each step: the six fall (rain 8 lines a frame and 2 across, snow 2 and
 ; a sway), from the top again past line 288, into this step's table.
 weather_spr:
+        jsr lightning
         lda wkind
         bne :+
         rts
@@ -5965,7 +6013,7 @@ glyph:  lda #0
 quarter: .byte 0, 64, 128, 192
 lane_lo: .byte <-LANE, 0, <LANE, <370       ; (and the grass, for a test)
 hz_drift: .byte <-10, 10                    ; a slide's sideways speed
-wx_stage: .byte 1, 0, 2, 0                  ; weather by stage: 1 rain, 2 snow
+wx_stage: .byte 1, 0, 2, 1                  ; weather by stage: 1 rain, 2 snow
 wx0:      .byte 0, 64, 128, 192, 0, 128     ; where the six start (x, y)
 wy0:      .byte 0, 144, 48, 192, 96, 240
 lane_hi: .byte >-LANE, 0, >LANE, >370
@@ -6223,6 +6271,7 @@ wxh:        .res 6
 wyl:        .res 6              ; and y
 wyh:        .res 6
 wcnt:       .res 1
+lflash:     .res 1              ; steps of lightning left
 haz_z:      .res 3              ; where the next hazard lies
 onmax:      .res 1              ; objects in use: OMENU behind the menu, else NOBJ
 panel_ok:   .res 1              ; the panel is in its slots
