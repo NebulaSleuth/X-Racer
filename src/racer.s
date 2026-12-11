@@ -53,11 +53,13 @@
 ; (fire or up: accelerate, down: brake), or the keys A and D (steer), W or
 ; space (accelerate) and S (brake).  Nitro: fire tapped twice (let go,
 ; press again at once) or N; NOS on the HUD shows the charges (3 a game,
-; one more a checkpoint).  P pauses (the picture stays) and goes on.  Test keys for the weather in a game: 1 none, 2 rain, 3 snow
+; one more a checkpoint).  P pauses (the picture stays) and goes on.
+; RUN/STOP asks QUIT GAME? Y/N (Y: back to the menu).  Test keys for the weather in a game: 1 none, 2 rain, 3 snow
 ; (pressed again: light, medium, heavy in turn), 4 lightning (stage 4).
 ;
 ; Test builds (VICX_DEMO_DEFS; the exit code comes through VICE's
 ; -debugcart):
+;   RACER_QUIT      with RACER_PLAY: RUN/STOP at a game's steps 80, 120, 160, Y at 200
 ;   RACER_NOS       with RACER_PLAY: nitro whenever a charge is left, at the top
 ;   RACER_PLAY      a game at once, driven by the autopilot (=2: into the
 ;                   traffic, =3: on the grass among the roadside objects)
@@ -592,13 +594,15 @@ t_frz:  jmp t_frz
         PCALL sticks, 2
         jsr wx_keys
         PCALL state_run, 3
+        jsr q_run                       ; (RUN/STOP: quit?  Frozen while it asks)
+        bcs q_frz
         ldx dt
 :       stx t3
         jsr physics
         ldx t3
         dex
         bne :-
-        PCALL track, 4
+q_frz:  PCALL track, 4
         PCALL regions, 5
         PCALL compute, 6
         PCALL objects, 7
@@ -6328,6 +6332,8 @@ nos_new:
         sta tap_t
         lda #JOY_FIRE                   ; (fire held from the menu: not a tap)
         sta f_was
+        lda #0
+        sta qmode
         jmp weather_set
 
 ; A checkpoint: a charge more, then the stage's weather.
@@ -6340,7 +6346,10 @@ nos_cp: lda nos_n
 ; Each step of a game: a double tap of fire (a press at most NOS_TAP
 ; frames after a release, when moving) or the key N fires a charge.
 nos_step:
-        lda crash                       ; (a spin ends the burn)
+        lda qmode                       ; (not while QUIT? asks: N is no)
+        beq :+
+        rts
+:       lda crash                       ; (a spin ends the burn)
         beq :+
         lda #0
         sta nos_t
@@ -6409,6 +6418,92 @@ nos_step:
         lda #<msg_nos
         ldx #>msg_nos
         jmp message
+
+; Each step, before physics: RUN/STOP in a game asks QUIT GAME? Y/N, the
+; game frozen (carry set: no physics this step) until Y (back to the
+; menu), N or RUN/STOP again.
+q_run:  lda state
+        cmp #ST_PLAY
+        bne @go
+.ifdef RACER_QUIT
+        inc q_t                         ; (test: the steps of the game)
+        bne :+
+        dec q_t
+:
+.endif
+        lda #$7F                        ; RUN/STOP: column 7, row 7
+        jsr krow
+        and #$80
+        tay
+        lda s_was
+        sty s_was
+        bne @held
+        tya
+        beq @held
+        lda qmode                       ; just pressed: ask, or stop asking
+        eor #1
+        sta qmode
+        beq @no
+        lda #<msg_quit
+        ldx #>msg_quit
+        jsr message
+@held:  lda qmode
+        beq @go
+        lda #$F7                        ; Y: column 3, row 1
+        jsr krow
+        and #$02
+        beq :+
+        lda #0
+        sta qmode
+        jsr new_demo                    ; back to the menu
+        clc
+        rts
+:       lda #$EF                        ; N: column 4, row 7
+        jsr krow
+        and #$80
+        beq :+
+        sta n_was                       ; (held: no nitro after)
+@no:    lda #0
+        sta qmode
+        sta msg_t
+@go:    clc
+        rts
+:       lda #100                        ; (the question stays)
+        sta msg_t
+        sec
+        rts
+
+; The keyboard's rows down in column A (0 bits), as 1 bits.  Uses X.
+.ifdef RACER_QUIT
+krow:   ldx q_t                         ; (test: RUN/STOP at steps 80, 120
+        cpx #80                         ; and 160, Y at 200)
+        beq @stop
+        cpx #120
+        beq @stop
+        cpx #160
+        beq @stop
+        cpx #200
+        bne @none
+        cmp #$F7
+        bne @none
+        lda #$02
+        rts
+@stop:  cmp #$7F
+        bne @none
+        lda #$80
+        rts
+@none:  lda #0
+        rts
+.else
+krow:   ldx #$FF
+        stx $DC02
+        sta $DC00
+        lda $DC01
+        ldx #0
+        stx $DC02
+        eor #$FF
+        rts
+.endif
 
 ; Each frame of driving (physics): nitro's pull while it burns (a bump
 ; ends it), else not past the top speed (eased back to it after a burn).
@@ -6961,6 +7056,7 @@ msg_go:    SCR "    GO  GO  GO  "
 msg_check: SCR "   CHECKPOINT   "
 msg_over:  SCR "    TIME  UP    "
 msg_nos:   SCR "     NITRO      "
+msg_quit:  SCR "QUIT GAME?  Y/N "
 txt_nos:   SCR "NOS"
 ; the traffic's types (racer.s rival): 2 trucks, 3 slow cars, 3 fast
 rk_kind:   .byte OT_TRUCK, OT_TRUCK, OT_CAR, OT_CAR, OT_CAR, OT_CAR, OT_CAR, OT_CAR
@@ -7165,6 +7261,11 @@ nos_t:      .res 1              ; frames of the burn left
 tap_t:      .res 1              ; frames left for a double tap's press
 f_was:      .res 1              ; fire as last step
 n_was:      .res 1              ; N as last step
+s_was:      .res 1              ; RUN/STOP as last step
+qmode:      .res 1              ; 1: QUIT GAME? asks, the game frozen
+.ifdef RACER_QUIT
+q_t:        .res 1
+.endif
 .if .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO)
 dbg_n:      .res 2
 .endif
