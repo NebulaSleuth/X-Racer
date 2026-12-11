@@ -39,7 +39,8 @@ a PNG of each picture to look at.
                       row left to right, then the bottom row (the menu's
                       lines are blitted onto it at run time)
   racer_panel2.bin    the same panel without the title (the INFORMATION pages)
-  racer_wx.bin        the falling weather: rain and snow, 64x64 4-bit each
+  racer_wx.bin        the falling weather: rain, then snow, light, medium and
+                      heavy, 64x64 4-bit each
   racer_flash.bin     lightning: the night stage's colours 16-111 lit up
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
@@ -958,24 +959,33 @@ def logo(text="RACER"):
 
 
 def weather():
-    """Two 64x64 patterns in the car's bank for the falling weather: rain
-    (thin slanted streaks) and snow (flakes of one to four pixels),
-    scattered evenly (a fixed seed)."""
-    rnd = random.Random(1964)
-    rain = [[0] * 64 for _ in range(64)]
-    for _ in range(46):
-        x, y, n = rnd.randrange(64), rnd.randrange(64), rnd.randrange(5, 11)
-        for k in range(n):
-            xx, yy = (x + k // 3) % 64, (y + k) % 64
-            rain[yy][xx] = GLL if k < n - 2 else WHT
-    snow = [[0] * 64 for _ in range(64)]
-    for _ in range(70):
-        x, y = rnd.randrange(64), rnd.randrange(64)
-        snow[y][x] = WHT
-        if rnd.random() < 0.45:
-            snow[y][(x + 1) % 64] = CHR
-            snow[(y + 1) % 64][x] = CHR
-    return rain, snow
+    """Six 64x64 patterns in the car's bank for the falling weather: rain
+    light, medium and heavy, then snow the same.  Rain: thin streaks of 7-12
+    pixels, one in each cell of an even grid (so no clumps), slanted a
+    pixel across every 4 down, pale blue with a white head; snow: flakes of
+    one to four pixels, also one a cell.  Fixed seeds."""
+    out = []
+    for kind in ("rain", "snow"):
+        for cell in (16, 11, 8):                    # light, medium, heavy
+            rnd = random.Random(1964 + cell + (100 if kind == "snow" else 0))
+            img = [[0] * 64 for _ in range(64)]
+            for cy in range(0, 64, cell):
+                for cx in range(0, 64, cell):
+                    x, y = cx + rnd.randrange(cell), cy + rnd.randrange(cell)
+                    edge = min(x, 63 - x, y, 63 - y)    # thinner toward the edges, so
+                    if rnd.random() > min(1, 0.25 + edge / 14):    # the sprites blend
+                        continue
+                    if kind == "rain":
+                        n = rnd.randrange(7, 13)
+                        for k in range(n):
+                            img[(y + k) % 64][(x + k // 4) % 64] = WHT if k >= n - 2 else GLL
+                    else:
+                        img[y % 64][x % 64] = WHT
+                        if rnd.random() < 0.45:
+                            img[y % 64][(x + 1) % 64] = CHR
+                            img[(y + 1) % 64][x % 64] = CHR
+            out.append(img)
+    return out
 
 
 def spin_frames(out):
@@ -1105,9 +1115,8 @@ def main():
     for half in (l0, l1, r1):
         car += pack4(half, 7)
     open(os.path.join(out, "racer_car.bin"), "wb").write(car)
-    rain, snow = weather()
     open(os.path.join(out, "racer_wx.bin"), "wb").write(
-        pack4([v for row in rain for v in row], 7) + pack4([v for row in snow for v in row], 7))
+        b"".join(pack4([v for row in img for v in row], 7) for img in weather()))
     pimg, corner, edge = panel()
     pdata = bytearray()                             # without the title (the
     for py in (0, 64):                              # INFORMATION pages)

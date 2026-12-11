@@ -83,10 +83,10 @@ HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
 .if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO)
-LD_IN        = $5500                ; (a test build is longer; it gets its
+LD_IN        = $5700                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
-LD_IN        = $5500                ; the loader's buffer, above this program
+LD_IN        = $5700                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
 .include "demo.inc"
@@ -5544,28 +5544,46 @@ panel_vis:
 :       rts
 
 ; --- weather ----------------------------------------------------------------------
-; Rain (the coast) or snow (the snow stage), falling across the screen in a
-; game: the menu panel's six entries, at double width, one 64x64 pattern
+; Rain (the coast, the night) or snow (the snow stage), now and then (by
+; chance, light, medium or heavy), falling across the screen in a game: the menu panel's six entries, at double width, one 64x64 pattern
 ; in the menu font's VRAM (put back with the menu).  Only to look at:
 ; nothing in the game depends on it.
 
 ; The stage's weather (wx_stage): its pattern in, the sprites spread out.
 weather_set:
-        ldx stage
+        ldx stage                       ; the stage's chance of its weather
         lda wx_stage,x
         sta wkind
+        beq :+
+        jsr rand
+        cmp wx_chance,x
+        bcc :++
+        lda #0
+        sta wkind
+:       rts
+:       jsr rand                        ; light, medium or heavy (0-2)
+        and #3
+        cmp #3
         bne :+
-        rts
-:       XRAM_TO_VRAM WX, WX_V, 2048     ; rain; snow: its source and again
-        lda wkind
-        cmp #2
-        bne wx_pos
+        lda #1
+:       sta wlevel
+        ldx wkind                       ; pattern (kind - 1) * 3 + level:
+        clc                             ; WX + that * 2048
+        adc wx_kind0 - 1,x
+        asl
+        asl
+        asl
+        sta t1
+        XRAM_TO_VRAM WX, WX_V, 2048
         VICX_P0_SET VICX_DMADESC + 2, VICX_STEP_1
-        lda #<(WX + 2048)
+        lda #<WX
         sta VICX_P0_DATA
-        lda #>(WX + 2048)
+        clc
+        lda #>WX
+        adc t1
         sta VICX_P0_DATA
-        lda #^(WX + 2048)
+        lda #^WX
+        adc #0
         sta VICX_P0_DATA
         lda #0
         jsr dma_go
@@ -5573,7 +5591,7 @@ weather_set:
 wx_pos: ldx #5
 :       lda wx0,x
         sta wxl,x
-        lda #0
+        lda wxh0,x
         sta wxh,x
         lda wy0,x
         sta wyl,x
@@ -5630,8 +5648,8 @@ pal_src:
         DMA_WAIT
         rts
 
-; Each step: the six fall (rain 8 lines a frame and 2 across, snow 2 and
-; a sway), from the top again past line 288, into this step's table.
+; Each step: the six fall (rain 7-11 lines a frame, snow 2 and a sway),
+; from the top again past line 288, into this step's table.
 weather_spr:
         jsr lightning
         lda wkind
@@ -5640,11 +5658,12 @@ weather_spr:
 :       ldx #5
 @one:   lda dt
         sta wcnt
-@fr:    lda wkind                       ; down: rain 8, snow 2
-        cmp #2
-        lda #8
-        bcc :+
+@fr:    lda wkind                       ; down: rain 7, 9 or 11 by level,
+        cmp #2                          ; snow 2
         lda #2
+        bcs :+
+        ldy wlevel
+        lda wx_rspd,y
 :       clc
         adc wyl,x
         sta wyl,x
@@ -5652,18 +5671,22 @@ weather_spr:
         inc wyh,x
 :       lda #0                          ; across: rain 2, snow 1 left or right
         sta t1                          ; every 4th frame
-        lda wkind
-        cmp #2
-        bcs :+
-        lda #2
-        bne @add
-:       lda fcount
-        and #3
-        bne @wrap
+        lda wkind                       ; (rain stays in its column: the
+        cmp #2                          ; three cover the width; its streaks
+        bcc @wrap                       ; are slanted already)
+        lda fcount                      ; snow sways: 1 across every 4th
+        and #3                          ; frame, back and forth every 64,
+        bne @wrap                       ; half of them the other way
+        txa                             ; (odd ones: the other way)
+        and #1
+        beq :+
+        lda #64
+:       eor fcount
+        and #64
+        bne :+
         lda #1
-        cpx #3
-        bcc @add
-        lda #$FF
+        bne @add
+:       lda #$FF
         sta t1
 @add:   clc
         adc wxl,x
@@ -5699,6 +5722,7 @@ weather_spr:
         lda wxh,x
         and #1
         ora #VICX_SW_64 | VICX_SH_64
+        ora wx_flip,x
         sta (spt),y
         iny
         lda wyl,x
@@ -6014,8 +6038,13 @@ quarter: .byte 0, 64, 128, 192
 lane_lo: .byte <-LANE, 0, <LANE, <370       ; (and the grass, for a test)
 hz_drift: .byte <-10, 10                    ; a slide's sideways speed
 wx_stage: .byte 1, 0, 2, 1                  ; weather by stage: 1 rain, 2 snow
-wx0:      .byte 0, 64, 128, 192, 0, 128     ; where the six start (x, y)
-wy0:      .byte 0, 144, 48, 192, 96, 240
+wx_chance: .byte 90, 0, 192, 154            ; its chance in 256 (35%, -, 75%, 60%)
+wx_kind0: .byte 0, 3                        ; rain's patterns from 0, snow's from 3
+wx_rspd:  .byte 7, 9, 11                    ; rain's fall a frame, light to heavy
+wx0:      .byte 0, 128, <256, 0, 128, <256  ; where the six start: a checkerboard
+wy0:      .byte 0, 68, 0, 136, 204, 136     ; of three columns 128 wide
+wxh0:     .byte 0, 0, 1, 0, 0, 1
+wx_flip:  .byte 0, VICX_S_FLIPX | VICX_S_FLIPY, 0, VICX_S_FLIPX | VICX_S_FLIPY, 0, VICX_S_FLIPX | VICX_S_FLIPY
 lane_hi: .byte >-LANE, 0, >LANE, >370
 buf_exl: .byte >EXL0, >EXL1
 buf_exh: .byte >EXH0, >EXH1
@@ -6271,6 +6300,7 @@ wxh:        .res 6
 wyl:        .res 6              ; and y
 wyh:        .res 6
 wcnt:       .res 1
+wlevel:     .res 1              ; 0 light, 1 medium, 2 heavy
 lflash:     .res 1              ; steps of lightning left
 haz_z:      .res 3              ; where the next hazard lies
 onmax:      .res 1              ; objects in use: OMENU behind the menu, else NOBJ
