@@ -39,6 +39,7 @@ a PNG of each picture to look at.
                       row left to right, then the bottom row (the menu's
                       lines are blitted onto it at run time)
   racer_panel2.bin    the same panel without the title (the INFORMATION pages)
+  racer_wx.bin        the falling weather: rain and snow, 64x64 4-bit each
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
 """
@@ -955,6 +956,27 @@ def logo(text="RACER"):
     return out
 
 
+def weather():
+    """Two 64x64 patterns in the car's bank for the falling weather: rain
+    (thin slanted streaks) and snow (flakes of one to four pixels),
+    scattered evenly (a fixed seed)."""
+    rnd = random.Random(1964)
+    rain = [[0] * 64 for _ in range(64)]
+    for _ in range(46):
+        x, y, n = rnd.randrange(64), rnd.randrange(64), rnd.randrange(5, 11)
+        for k in range(n):
+            xx, yy = (x + k // 3) % 64, (y + k) % 64
+            rain[yy][xx] = GLL if k < n - 2 else WHT
+    snow = [[0] * 64 for _ in range(64)]
+    for _ in range(70):
+        x, y = rnd.randrange(64), rnd.randrange(64)
+        snow[y][x] = WHT
+        if rnd.random() < 0.45:
+            snow[y][(x + 1) % 64] = CHR
+            snow[(y + 1) % 64][x] = CHR
+    return rain, snow
+
+
 def spin_frames(out):
     """Write racer_spin.bin from the spin's pictures (demos/art/racer_spin,
     racer_spin.py) and return each frame's double-width flag."""
@@ -1079,6 +1101,9 @@ def main():
     for half in (l0, l1, r1):
         car += pack4(half, 7)
     open(os.path.join(out, "racer_car.bin"), "wb").write(car)
+    rain, snow = weather()
+    open(os.path.join(out, "racer_wx.bin"), "wb").write(
+        pack4([v for row in rain for v in row], 7) + pack4([v for row in snow for v in row], 7))
     pimg, corner, edge = panel()
     pdata = bytearray()                             # without the title (the
     for py in (0, 64):                              # INFORMATION pages)

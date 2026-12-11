@@ -115,6 +115,9 @@ P_CAR0  = CAR_V / 32            ; going straight, left half
 P_CARL  = CAR_V / 32 + 64       ; turning left: left half
 P_CARR  = CAR_V / 32 + 128      ;               right half
 FONT4_V = $0F800                ; the menu's font: 64 glyphs, 8x8 4-bit, to $10000
+WX_V    = FONT4_V               ; in a game: the falling weather's pattern
+P_WX    = WX_V / 32
+FONTX   = $1F0000               ; (XRAM) the font's copy, for the menu again
 PANEL_V = $1D000                ; the menu's panel: objects 13-15's slots
 P_PANEL = PANEL_V / 32
 OMENU   = 12                    ; objects in the demo behind the menu
@@ -3304,6 +3307,7 @@ new_game:
         lda #NOBJ
         sta onmax
         jsr song_set                    ; the song from its start
+        jsr weather_set
         lda #0
         jsr layout
         lda #27                         ; (a stage: about 21 s at the top)
@@ -3460,6 +3464,7 @@ checkpoint:
         lda #<msg_check
         ldx #>msg_check
         jsr message
+        jsr weather_set                 ; (the new stage's weather)
 @fade:  lda #16                         ; fade from the last stage's colours
         sta fade_t
         lda stage
@@ -5480,6 +5485,10 @@ menu_init:
         lda #0
         sta VICX_DMA_CMD
         DMA_WAIT
+        DMA_DESC 0, VICX_DMA_COPY, VICX_DMA_SRC_C64 | VICX_DMA_DST_XRAM, LD_IN, FONTX, 2048, 0, 0, 0, 0, 0, VICX_DMA_NONE
+        lda #0                          ; (and a copy: a game's weather
+        sta VICX_DMA_CMD                ; borrows its VRAM)
+        DMA_WAIT
         jsr song_set                    ; the first song
         lda #9
         sta volume
@@ -5488,6 +5497,13 @@ menu_init:
 ; The panel into objects 13-15's slots (the demo uses objects 0-12 now),
 ; all its lines to be drawn.
 panel_show:
+        XRAM_TO_VRAM FONTX, FONT4_V, 2048         ; (after a game's weather)
+        ldx #6 * 8 - 1                  ; the panel's entries (the weather
+:       lda panel_tab,x                 ; used them in the game)
+        sta SPRTAB0 + S_PANEL * 8,x
+        sta SPRTAB1 + S_PANEL * 8,x
+        dex
+        bpl :-
         XRAM_TO_VRAM PANEL, PANEL_V, PANEL_LEN
         ldx #79
         lda #$FF
@@ -5521,6 +5537,143 @@ panel_vis:
         pla
         dex
         bpl :-
+        lda state                       ; a game: the weather in those entries
+        cmp #ST_DEMO
+        beq :+
+        jmp weather_spr
+:       rts
+
+; --- weather ----------------------------------------------------------------------
+; Rain (the coast) or snow (the snow stage), falling across the screen in a
+; game: the menu panel's six entries, at double width, one 64x64 pattern
+; in the menu font's VRAM (put back with the menu).  Only to look at:
+; nothing in the game depends on it.
+
+; The stage's weather (wx_stage): its pattern in, the sprites spread out.
+weather_set:
+        ldx stage
+        lda wx_stage,x
+        sta wkind
+        bne :+
+        rts
+:       XRAM_TO_VRAM WX, WX_V, 2048     ; rain; snow: its source and again
+        lda wkind
+        cmp #2
+        bne wx_pos
+        VICX_P0_SET VICX_DMADESC + 2, VICX_STEP_1
+        lda #<(WX + 2048)
+        sta VICX_P0_DATA
+        lda #>(WX + 2048)
+        sta VICX_P0_DATA
+        lda #^(WX + 2048)
+        sta VICX_P0_DATA
+        lda #0
+        jsr dma_go
+        DMA_WAIT
+wx_pos: ldx #5
+:       lda wx0,x
+        sta wxl,x
+        lda #0
+        sta wxh,x
+        lda wy0,x
+        sta wyl,x
+        lda #0
+        sta wyh,x
+        dex
+        bpl :-
+        rts
+
+; Each step: the six fall (rain 8 lines a frame and 2 across, snow 2 and
+; a sway), from the top again past line 288, into this step's table.
+weather_spr:
+        lda wkind
+        bne :+
+        rts
+:       ldx #5
+@one:   lda dt
+        sta wcnt
+@fr:    lda wkind                       ; down: rain 8, snow 2
+        cmp #2
+        lda #8
+        bcc :+
+        lda #2
+:       clc
+        adc wyl,x
+        sta wyl,x
+        bcc :+
+        inc wyh,x
+:       lda #0                          ; across: rain 2, snow 1 left or right
+        sta t1                          ; every 4th frame
+        lda wkind
+        cmp #2
+        bcs :+
+        lda #2
+        bne @add
+:       lda fcount
+        and #3
+        bne @wrap
+        lda #1
+        cpx #3
+        bcc @add
+        lda #$FF
+        sta t1
+@add:   clc
+        adc wxl,x
+        sta wxl,x
+        lda wxh,x
+        adc t1
+        and #1                          ; (x mod 512)
+        sta wxh,x
+@wrap:  lda wyh,x                       ; past 288: from the top
+        beq :+
+        lda wyl,x
+        cmp #<(288 - 256)
+        bcc :+
+        sbc #<(288 - 256)
+        sta wyl,x
+        lda #0
+        sta wyh,x
+:       dec wcnt
+        bne @fr
+        dex
+        bpl @one
+        ; into the table: entries S_PANEL on
+        ldx #5
+@ent:   txa
+        asl
+        asl
+        asl
+        adc #S_PANEL * 8
+        tay
+        lda wxl,x
+        sta (spt),y
+        iny
+        lda wxh,x
+        and #1
+        ora #VICX_SW_64 | VICX_SH_64
+        sta (spt),y
+        iny
+        lda wyl,x
+        sta (spt),y
+        iny
+        lda wyh,x
+        and #3
+        ora #VICX_S_ON
+        sta (spt),y
+        iny
+        lda #<P_WX
+        sta (spt),y
+        iny
+        lda #>P_WX
+        sta (spt),y
+        iny
+        lda #7 | VICX_S_DOUBLE
+        sta (spt),y
+        iny
+        lda #0
+        sta (spt),y
+        dex
+        bpl @ent
         rts
 
 ; The stage's colours (sstage), from PAL.
@@ -5812,6 +5965,9 @@ glyph:  lda #0
 quarter: .byte 0, 64, 128, 192
 lane_lo: .byte <-LANE, 0, <LANE, <370       ; (and the grass, for a test)
 hz_drift: .byte <-10, 10                    ; a slide's sideways speed
+wx_stage: .byte 1, 0, 2, 0                  ; weather by stage: 1 rain, 2 snow
+wx0:      .byte 0, 64, 128, 192, 0, 128     ; where the six start (x, y)
+wy0:      .byte 0, 144, 48, 192, 96, 240
 lane_hi: .byte >-LANE, 0, >LANE, >370
 buf_exl: .byte >EXL0, >EXL1
 buf_exh: .byte >EXH0, >EXH1
@@ -6061,6 +6217,12 @@ tspeed:     .res 1              ; $D031 for turbo on
 turbo:      .res 1              ; 1: on
 hfast:      .res 1              ; steps of quick text redrawing left
 slide:      .res 1              ; frames of a slide (ice, oil) left
+wkind:      .res 1              ; the weather: 0 none, 1 rain, 2 snow
+wxl:        .res 6              ; its six sprites: x
+wxh:        .res 6
+wyl:        .res 6              ; and y
+wyh:        .res 6
+wcnt:       .res 1
 haz_z:      .res 3              ; where the next hazard lies
 onmax:      .res 1              ; objects in use: OMENU behind the menu, else NOBJ
 panel_ok:   .res 1              ; the panel is in its slots
