@@ -96,6 +96,7 @@ LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .include "racer_gen.inc"
 .assert <blk_g = 0 && <blk_run = 0 && <blk_g2 = 0 && <blk_run2 = 0 && <blk_g4 = 0 && <blk_run4 = 0, error, "the block tables are not on pages"
 .import __BSS_RUN__, __BSS_SIZE__
+.import __WXCODE_LOAD__, __WXCODE_RUN__, __WXCODE_SIZE__
 
 ; --- VRAM -------------------------------------------------------------------
 ROAD_TILES_V = $00000           ; 4-bit 8x8
@@ -139,8 +140,9 @@ YK      = $A600                 ; each entry's first window line, low byte
 STR     = $A700                 ; stripe: 4 where bit 6 of the index is set
 STR0    = $A800                 ; zeros (no stripes near the horizon)
 .assert <stpar = 0, error, "stpar (tables.inc) is not page aligned"
-SPRTAB0 = $A900                 ; the sprite table, two buffers, sent
-SPRTAB1 = $AB00                 ; each step by the last road IRQ
+SPRTAB0 = $AC00                 ; the sprite table, two buffers of 96
+SPRTAB1 = $AF00                 ; entries, sent each step by the last road IRQ
+                                ; ($B200-$BFFF: the weather's code)
 CHARS   = $C000                 ; screen codes $00-$3F from the character ROM
 
 ; --- sprite entries -------------------------------------------------------------
@@ -151,8 +153,10 @@ S_CAR   = 13                    ; and 14: the player's car
 S_OBJ   = 15                    ; objects, nearest first
 NOBJ    = 16
 NRIV    = 5                     ; objects 0-4 are the rival cars
-S_BOLT  = S_OBJ + NOBJ          ; 31: lightning's bolt (last: behind all)
-NSPR    = S_BOLT + 1            ; 32
+S_BOLT  = S_OBJ + NOBJ          ; 31: lightning's bolt (behind the rest)
+S_DROP  = S_BOLT + 1            ; 32-: the weather's drops, as many as the
+NDROP   = 64                    ; chip has entries for (dmax; the C64U: 32)
+NSPR    = S_DROP + NDROP        ; 96: the table's room
 
 G_PLAYER = %0001
 G_CAR    = %0010
@@ -278,6 +282,24 @@ eidx    = $45                   ; (IRQ) the next entry
 
 .code
 main:
+        lda #<__WXCODE_LOAD__           ; the weather's code to $B200 (before
+        sta ptr                         ; the loader's buffer takes its place
+        lda #>__WXCODE_LOAD__           ; in RAM)
+        sta ptr + 1
+        lda #<__WXCODE_RUN__
+        sta spt
+        lda #>__WXCODE_RUN__
+        sta spt + 1
+        ldx #>(__WXCODE_SIZE__ + 255)
+        ldy #0
+:       lda (ptr),y
+        sta (spt),y
+        iny
+        bne :-
+        inc ptr + 1
+        inc spt + 1
+        dex
+        bne :-
         lda #<__BSS_RUN__               ; the variables start at 0
         sta ptr
         lda #>__BSS_RUN__
@@ -323,7 +345,7 @@ main:
 
         lda VICX_CAP_SPR                ; enough sprite entries? (0: 256)
         beq :+
-        cmp #NSPR
+        cmp #S_DROP                     ; (the drops: any over these)
         bcs :+
         ldx #<msg_nospr
         ldy #>msg_nospr
@@ -480,6 +502,7 @@ main:
         dex
         bpl :-
         jsr menu_init                   ; the panel's entries (off), the music's volume
+        jsr wx_init                     ; the drops: how many the chip takes
         lda #VICX_S_8BIT | VICX_S_DOUBLE        ; the message: double width
         sta SPRTAB0 + S_MSG * 8 + VICX_S_ATTR
         sta SPRTAB0 + (S_MSG + 1) * 8 + VICX_S_ATTR
@@ -487,7 +510,7 @@ main:
         sta SPRTAB1 + (S_MSG + 1) * 8 + VICX_S_ATTR
         ; descriptors: 1 the table (RAM -> $20400), 2 a glyph (8x8 into a
         ; 64-wide pattern), 3 an object's pattern (XRAM -> VRAM)
-        DMA_DESC 1, VICX_DMA_COPY, VICX_DMA_SRC_C64 | VICX_DMA_DST_VRAM, SPRTAB0, VICX_SPRITES, NSPR * 8, 0, 0, 0, 0, 0, VICX_DMA_NONE
+        DMA_DESC 1, VICX_DMA_COPY, VICX_DMA_SRC_C64 | VICX_DMA_DST_VRAM, SPRTAB0, VICX_SPRITES, S_DROP * 8, 0, 0, 0, 0, 0, VICX_DMA_NONE
         DMA_DESC 2, VICX_DMA_COPY, VICX_DMA_SRC_VRAM | VICX_DMA_DST_VRAM | VICX_DMA_2D, FONT_V, HUD_V, 8, 8, 8, 64, 0, 0, VICX_DMA_NONE
         DMA_DESC 3, VICX_DMA_COPY, VICX_DMA_SRC_XRAM | VICX_DMA_DST_VRAM, OBJ, OBJ_V, 32, 0, 0, 0, 0, 0, VICX_DMA_NONE
 
@@ -1184,9 +1207,9 @@ send:   lda ready
         sta VICX_P1_DATA
         lda #0
         sta VICX_P1_DATA
-        lda #<(NSPR * 8)
+        lda spr_len                     ; (the entries the chip has, to 96)
         sta VICX_P1_DATA
-        lda #>(NSPR * 8)
+        lda spr_len + 1
         sta VICX_P1_DATA
         lda #1
         sta VICX_DMA_CMD
@@ -5548,23 +5571,62 @@ panel_vis:
         pla
         dex
         bpl :-
-        lda state                       ; a game: the weather in those entries
-        cmp #ST_DEMO
-        beq :+
-        jmp weather_spr
-:       rts
+        jmp weather_spr                 ; (the drops: on in a game, else off)
 
+.segment "WXCODE"
 ; --- weather ----------------------------------------------------------------------
 ; Rain (the coast, the night) or snow (the snow stage), now and then (by
-; chance, light, medium or heavy), falling across the screen in a game: the menu panel's six entries, at double width, one 64x64 pattern
-; in the menu font's VRAM (put back with the menu).  Only to look at:
-; nothing in the game depends on it.
+; chance, light, medium or heavy), in a game: drops, each its own small
+; sprite (entries S_DROP on, last, so on a crowded line they are what
+; drops out), falling at their own speeds from random places, again from
+; the top when past the bottom.  As many as the chip has entries for
+; (CAP_SPR; the C64U 64: 32 drops), fewer where it shows 16 a line
+; (CAP_SPRLINE).  Their patterns take the menu font's VRAM in a game (put
+; back with the menu).  This code runs at $B200 (WXCODE, copied there at
+; the start).  Only to look at: nothing in the game depends on it, and its
+; dice are its own (vrand).
 
-; The stage's weather (wx_stage): its pattern in, the sprites spread out.
+; At the start: how many drops (dmax), the table's length, the drops'
+; entries off.
+wx_init:
+        lda VICX_CAP_SPR                ; (0: 256)
+        beq @big
+        sec
+        sbc #S_DROP
+        cmp #NDROP
+        bcc :+
+@big:   lda #NDROP
+:       sta dmax
+        clc                             ; spr_len = (S_DROP + dmax) * 8
+        adc #S_DROP
+        ldx #0
+        stx spr_len + 1
+        asl
+        rol spr_len + 1
+        asl
+        rol spr_len + 1
+        asl
+        rol spr_len + 1
+        sta spr_len
+        lda VICX_CAP_SPRLINE
+        sta sprline
+        lda #1                          ; (vrand: never 0)
+        sta vseed
+        ldx #0
+        txa
+:       sta SPRTAB0 + 256,x
+        sta SPRTAB0 + 512,x
+        sta SPRTAB1 + 256,x
+        sta SPRTAB1 + 512,x
+        inx
+        bne :-
+        rts
+
+; The stage's weather (wx_stage, by its chance), light, medium or heavy.
 weather_set:
         lda #0                          ; (no test lightning held over)
         sta lforce
-        ldx stage                       ; the stage's chance of its weather
+        ldx stage
         lda wx_stage,x
         sta wkind
         beq :+
@@ -5580,43 +5642,66 @@ weather_set:
         bne :+
         lda #1
 :       sta wlevel
-; The pattern of wkind (1-2) and wlevel in, the sprites spread out.
+; The patterns in, the drops anywhere on the screen.
 wx_load:
-        lda wlevel
-        ldx wkind                       ; pattern (kind - 1) * 3 + level:
-        clc                             ; WX + that * 2048
-        adc wx_kind0 - 1,x
-        asl
-        asl
-        asl
-        sta t1
-        XRAM_TO_VRAM WX, WX_V, 2048
-        VICX_P0_SET VICX_DMADESC + 2, VICX_STEP_1
-        lda #<WX
-        sta VICX_P0_DATA
-        clc
-        lda #>WX
-        adc t1
-        sta VICX_P0_DATA
-        lda #^WX
-        adc #0
-        sta VICX_P0_DATA
-        lda #0
-        jsr dma_go
-        DMA_WAIT
-wx_pos: ldx #5
-:       lda wx0,x
-        sta wxl,x
-        lda #0
-        sta wxh,x
-        sta wfl,x
-        lda wy0,x
-        sta wyl,x
-        lda #0
-        sta wyh,x
+        XRAM_TO_VRAM WX, WX_V, WX_LEN
+        ldx dmax
+        dex
+:       jsr drop_new
+        jsr vrand
+        sta pyl,x
         dex
         bpl :-
         rts
+
+; Drop X anew at the top (32 lines over the window): x 0-382, its speed
+; and pattern, a flake either way round.  Uses A, Y.
+drop_new:
+:       jsr vrand
+        cmp #192
+        bcs :-
+        asl
+        sta pxl,x
+        lda #0
+        rol
+        sta pxh,x
+        lda #0
+        sta pyl,x
+        sta pyh,x
+        jsr vrand
+        sta wtmp
+        and #3
+        tay
+        lda wkind
+        cmp #2
+        bcs @snow
+        lda rspd4,y
+        sta psp,x
+        lda rpat4,y
+        sta ppt,x
+        lda #0
+        sta pfl,x
+        rts
+@snow:  lda sspd4,y
+        sta psp,x
+        lda wtmp
+        lsr
+        lsr
+        and #3
+        tay
+        lda spat4,y
+        sta ppt,x
+        lda wtmp
+        and #VICX_S_FLIPX
+        sta pfl,x
+        lda pxl,x                       ; (double width: x 0-318)
+        cmp #<320
+        lda pxh,x
+        sbc #>320
+        bcc :+
+        lda #0
+        sta pxh,x
+:       rts
 
 ; The test keys from sticks' looks (t0 column 1, t2 column 7), A = 0.
 wx_keyrd:
@@ -5774,13 +5859,17 @@ bolt_on:
         rts
 
 ; The weather's own dice (not the game's: only to look at).
-vrand:  lda vseed
-        bne :+
-        lda #$5A
-:       asl
-        bcc :+
-        eor #$1D
-:       sta vseed
+vrand:  lda vseed + 1                    ; (a 16-bit xorshift, 7 9 8;
+        lsr                             ; never 0)
+        lda vseed
+        ror
+        eor vseed + 1
+        sta vseed + 1
+        ror
+        eor vseed
+        sta vseed
+        eor vseed + 1
+        sta vseed + 1
         rts
 
 ; The stage colours (16-111) from XRAM Y:X:A, by descriptor 0.
@@ -5801,122 +5890,163 @@ pal_src:
         DMA_WAIT
         rts
 
-; Each step: the six fall (rain 7-11 lines a frame, snow 2 and a sway),
-; from the top again past line 288, into this step's table.
+; Each step (from panel_vis): the drops move and go into this step's
+; table, wn of them on (none in the demo), the rest of dmax off.
 weather_spr:
+        lda #0
+        sta wn
+        lda state
+        cmp #ST_DEMO
+        beq @go
         jsr lightning
-        lda wkind
-        bne :+
-        rts
-:       ldx #5
-@one:   lda dt
-        sta wcnt
-@fr:    ldy wcol,x                      ; down, by column (each its own):
-        lda wkind                       ; snow 2, 1 or 3; rain 7, 9 or 11
-        cmp #2                          ; by level, and 0, +2 or -1
-        lda wsd,y
-        bcs :+
-        lda wcd,y
-        ldy wlevel
-        clc
-        adc wx_rspd,y
-:       clc
-        adc wyl,x
-        sta wyl,x
-        bcc :+
-        inc wyh,x
-:       lda #0                          ; across: rain 2, snow 1 left or right
-        sta t1                          ; every 4th frame
-        lda wkind                       ; (rain stays in its column: the
-        cmp #2                          ; three cover the width; its streaks
-        bcc @wrap                       ; are slanted already)
-        lda fcount                      ; snow sways: 1 across every 4th
-        and #3                          ; frame, back and forth every 64,
-        bne @wrap                       ; half of them the other way
-        txa                             ; (odd ones: the other way)
-        and #1
-        beq :+
-        lda #64
-:       eor fcount
-        and #64
-        bne :+
-        lda #1
-        bne @add
-:       lda #$FF
-        sta t1
-@add:   clc
-        adc wxl,x
-        sta wxl,x
-        lda wxh,x
-        adc t1
-        and #1                          ; (x mod 512)
-        sta wxh,x
-@wrap:  lda wyh,x                       ; past 288: from the top, at a
-        beq :+                          ; new place in its column (up to 31
-        lda wyl,x                       ; across) and either way round
-        cmp #<(288 - 256)
-        bcc :+
-        sbc #<(288 - 256)
-        sta wyl,x
-        lda #0
-        sta wyh,x
-        jsr vrand
-        and #31
-        ldy wcol,x
-        clc
-        adc wcb,y
-        sta wxl,x
-        lda #0
-        sta wxh,x
-        jsr vrand
-        and #VICX_S_FLIPX | VICX_S_FLIPY
-        sta wfl,x
-:       dec wcnt
-        beq :+
-        jmp @fr
-:       dex
-        bmi :+
-        jmp @one
-:
-        ; into the table: entries S_PANEL on
-        ldx #5
-@ent:   txa
-        asl
-        asl
-        asl
-        adc #S_PANEL * 8
+        ldx wkind
+        beq @go
+        lda wx_kind0 - 1,x              ; how many: by kind and level,
+        clc                             ; fewer on 16 a line, to dmax
+        adc wlevel
         tay
-        lda wxl,x
-        sta (spt),y
+        lda sprline
+        cmp #32
+        bcc :+
+        tya
+        adc #6 - 1
+        tay
+:       lda wn_tab,y
+        cmp dmax
+        bcc :+
+        lda dmax
+:       sta wn
+        ldy #VICX_SW_16 | VICX_SH_32    ; their size: rain 16x32, snow
+        ldx #7                          ; 16x16 at double width
+        lda wkind
+        cmp #2
+        bcc :+
+        ldy #VICX_SW_16 | VICX_SH_16
+        ldx #7 | VICX_S_DOUBLE
+:       sty wsize
+        stx wattr
+@go:    lda #0                          ; ptr: entry S_DROP (the table's
+        sta ptr                         ; second page)
+        ldy spt + 1
         iny
-        lda wxh,x
-        and #1
-        ora #VICX_SW_64 | VICX_SH_64
-        ora wfl,x
-        sta (spt),y
+        sty ptr + 1
+        ldy #0
+        ldx #0
+@one:   cpx dmax
+        bcc :+
+        rts
+:       cpx wn
+        bcs @off
+        sty wysave
+        jsr drop_move
+        ldy wysave
+        lda pxl,x
+        sta (ptr),y
         iny
-        lda wyl,x
-        sta (spt),y
+        lda pxh,x
+        and #3
+        ora wsize
+        ora pfl,x
+        sta (ptr),y
         iny
-        lda wyh,x
+        sec                             ; y - 32
+        lda pyl,x
+        sbc #32
+        sta (ptr),y
+        iny
+        lda pyh,x
+        sbc #0
         and #3
         ora #VICX_S_ON
-        sta (spt),y
+        sta (ptr),y
         iny
-        lda #<P_WX
-        sta (spt),y
+        lda ppt,x
+        sta (ptr),y
         iny
         lda #>P_WX
-        sta (spt),y
+        sta (ptr),y
         iny
-        lda #7 | VICX_S_DOUBLE
-        sta (spt),y
+        lda wattr
+        sta (ptr),y
         iny
         lda #0
-        sta (spt),y
-        dex
-        bpl @ent
-        rts
+        sta (ptr),y
+        iny
+        jmp @next
+@off:   iny
+        iny
+        iny
+        lda #0
+        sta (ptr),y
+        iny
+        iny
+        iny
+        iny
+        iny
+@next:  bne :+                          ; (a page on)
+        inc ptr + 1
+:       inx
+        jmp @one
+
+; Drop X a step on: down its speed a frame, rain across a quarter of it
+; (its slant), snow swaying a pixel a step; past the bottom anew, rain off
+; the right in again at the left.  Uses A, Y.
+drop_move:
+        lda dt
+        sta wcnt
+@fr:    clc
+        lda pyl,x
+        adc psp,x
+        sta pyl,x
+        bcc :+
+        inc pyh,x
+:       lda wkind
+        cmp #2
+        bcs :+
+        lda psp,x
+        lsr
+        lsr
+        clc
+        adc pxl,x
+        sta pxl,x
+        bcc :+
+        inc pxh,x
+:       dec wcnt
+        bne @fr
+        lda wkind
+        cmp #2
+        bcc @chk
+        lda fcount                      ; snow: one way 32 frames, then the
+        asl                             ; other (by its flip: half of them
+        eor pfl,x                       ; the other way round)
+        and #$40
+        beq @right
+        lda pxl,x
+        bne :+
+        dec pxh,x
+:       dec pxl,x
+        jmp @chk
+@right: inc pxl,x
+        bne @chk
+        inc pxh,x
+@chk:   lda pyh,x                       ; past line 304 (272 + 32): anew
+        beq :+
+        lda pyl,x
+        cmp #<304
+        bcc :+
+        jmp drop_new
+:       lda pxh,x                       ; x 400-511: in at the left
+        cmp #1
+        bne :+
+        lda pxl,x
+        cmp #<400
+        bcc :+
+        sbc #<400
+        sta pxl,x
+        lda #0
+        sta pxh,x
+:       rts
+.segment "HICODE"
 
 ; The stage's colours (sstage), from PAL.
 pal_stage:
@@ -6209,14 +6339,13 @@ lane_lo: .byte <-LANE, 0, <LANE, <370       ; (and the grass, for a test)
 hz_drift: .byte <-10, 10                    ; a slide's sideways speed
 wx_stage: .byte 1, 0, 2, 1                  ; weather by stage: 1 rain, 2 snow
 wx_chance: .byte 90, 0, 192, 154            ; its chance in 256 (35%, -, 75%, 60%)
-wx_kind0: .byte 0, 3                        ; rain's patterns from 0, snow's from 3
-wx_rspd:  .byte 7, 9, 11                    ; rain's fall a frame, light to heavy
-wcol:     .byte 0, 1, 2, 0, 1, 2            ; the six: three columns of two,
-wcb:      .byte 0, 112, 224                 ; 144 lines apart; each column's left
-wx0:      .byte 16, 128, 240, 16, 128, 240  ; (and up to 31 more); where they start
-wy0:      .byte 0, 40, 96, 144, 184, 240
-wsd:      .byte 2, 1, 3                     ; snow's fall a frame, by column
-wcd:      .byte 0, 2, <-1                   ; rain's, more than its level's
+wx_kind0: .byte 0, 3                        ; wn_tab: rain's from 0, snow's from 3
+wn_tab:   .byte 12, 20, 32, 10, 18, 28      ; drops, rain then snow by level,
+          .byte 24, 40, 64, 20, 36, 56      ; 16 a line; 32 a line
+rspd4:    .byte 8, 9, 10, 11                ; rain's fall a frame
+rpat4:    .byte <(P_WX + 0), <(P_WX + 8), <(P_WX + 16), <(P_WX + 24)
+sspd4:    .byte 1, 1, 2, 2                  ; snow's
+spat4:    .byte <(P_WX + 32), <(P_WX + 36), <(P_WX + 40), <(P_WX + 44)
 lane_hi: .byte >-LANE, 0, >LANE, >370
 buf_exl: .byte >EXL0, >EXL1
 buf_exh: .byte >EXH0, >EXH1
@@ -6467,18 +6596,28 @@ turbo:      .res 1              ; 1: on
 hfast:      .res 1              ; steps of quick text redrawing left
 slide:      .res 1              ; frames of a slide (ice, oil) left
 wkind:      .res 1              ; the weather: 0 none, 1 rain, 2 snow
-wxl:        .res 6              ; its six sprites: x
-wxh:        .res 6
-wyl:        .res 6              ; and y
-wyh:        .res 6
 wcnt:       .res 1
 wlevel:     .res 1              ; 0 light, 1 medium, 2 heavy
 lflash:     .res 1              ; steps of lightning left
 lforce:     .res 1              ; the test key 4: lightning now
 wkeys:      .res 1              ; the test keys 1-4 down (bits 0-3)
 wk_was:     .res 1              ; and the last look
-wfl:        .res 6              ; the six's flips
-vseed:      .res 1              ; the weather's dice
+pxl:        .res NDROP          ; the drops: x
+pxh:        .res NDROP
+pyl:        .res NDROP          ; y + 32
+pyh:        .res NDROP
+psp:        .res NDROP          ; fall a frame
+ppt:        .res NDROP          ; pattern (its low byte)
+pfl:        .res NDROP          ; flip
+dmax:       .res 1              ; drops the chip has entries for
+wn:         .res 1              ; drops on this step
+sprline:    .res 1              ; CAP_SPRLINE
+spr_len:    .res 2              ; the table's bytes sent
+wsize:      .res 1              ; the drops' size bits
+wattr:      .res 1              ; and attributes
+wysave:     .res 1
+wtmp:       .res 1
+vseed:      .res 2              ; the weather's dice
 bolt_x:     .res 1              ; the bolt: x - 40
 bolt_f:     .res 1              ; and its flip
 haz_z:      .res 3              ; where the next hazard lies

@@ -39,8 +39,7 @@ a PNG of each picture to look at.
                       row left to right, then the bottom row (the menu's
                       lines are blitted onto it at run time)
   racer_panel2.bin    the same panel without the title (the INFORMATION pages)
-  racer_wx.bin        the falling weather: rain, then snow, light, medium and
-                      heavy, 64x64 4-bit each
+  racer_wx.bin        the weather's drops: four rain 16x32, four snow 16x16
   racer_bolt.bin      lightning's bolt, 16x64 4-bit
   racer_flash.bin     lightning: the night stage's colours 16-111 lit up
   racer_gen.inc       the sizes and where each object's patterns are, for
@@ -996,32 +995,34 @@ def bolt():
 
 
 def weather():
-    """Six 64x64 patterns in the car's bank for the falling weather: rain
-    light, medium and heavy, then snow the same.  Rain: thin streaks of 7-12
-    pixels, one in each cell of an even grid (so no clumps), slanted a
-    pixel across every 4 down, pale blue with a white head; snow: flakes of
-    one to four pixels, also one a cell.  Fixed seeds."""
+    """The falling weather's drops, each its own small sprite: four rain
+    patterns, 16x32 (three thin streaks each, slanted a pixel across every
+    4 down as the drops move, pale blue with a white head), then four snow,
+    16x16 at double width (two or three flakes: a dot, a cross, a small
+    block).  The car's
+    bank.  Fixed seed."""
+    rnd = random.Random(2024)
     out = []
-    for kind in ("rain", "snow"):
-        for cell in (16, 11, 8):                    # light, medium, heavy
-            rnd = random.Random(1964 + cell + (100 if kind == "snow" else 0))
-            img = [[0] * 64 for _ in range(64)]
-            for cy in range(0, 64, cell):
-                for cx in range(0, 64, cell):
-                    x, y = cx + rnd.randrange(cell), cy + rnd.randrange(cell)
-                    edge = min(x, 63 - x, y, 63 - y)    # thinner toward the edges, so
-                    if rnd.random() > min(1, 0.25 + edge / 14):    # the sprites blend
-                        continue
-                    if kind == "rain":
-                        n = rnd.randrange(7, 13)
-                        for k in range(n):
-                            img[(y + k) % 64][(x + k // 4) % 64] = WHT if k >= n - 2 else GLL
-                    else:
-                        img[y % 64][x % 64] = WHT
-                        if rnd.random() < 0.45:
-                            img[y % 64][(x + 1) % 64] = CHR
-                            img[(y + 1) % 64][x % 64] = CHR
-            out.append(img)
+    for i in range(4):
+        img = [[0] * 16 for _ in range(32)]
+        for k, (x0, y0) in enumerate(((rnd.randrange(3), rnd.randrange(8)),
+                                      (4 + rnd.randrange(3), 10 + rnd.randrange(8)),
+                                      (9 + rnd.randrange(3), 20 + rnd.randrange(6)))):
+            n = rnd.randrange(8, 13)
+            for j in range(n):
+                y = y0 + j
+                if y < 32:
+                    img[y][min(15, x0 + j // 4)] = WHT if j >= n - 2 else GLL
+        out.append(img)
+    shapes = [[(0, 0), (0, 1)], [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)],
+              [(0, 0), (1, 0), (0, 1), (1, 1)], [(0, 0), (1, 1)]]
+    for i in range(4):
+        img = [[0] * 16 for _ in range(16)]
+        for k in range(2 + (i & 1)):                 # (shown at double width)
+            x, y = 2 + 4 * k + rnd.randrange(3), 2 + rnd.randrange(12)
+            for dx, dy in shapes[(i + k) % 4]:
+                img[y + dy][x + dx] = WHT if (dx, dy) == (0, 0) else CHR
+        out.append(img)
     return out
 
 
