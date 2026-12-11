@@ -41,6 +41,7 @@ a PNG of each picture to look at.
   racer_panel2.bin    the same panel without the title (the INFORMATION pages)
   racer_wx.bin        the weather's drops: four rain 16x32, four snow 16x16
   racer_bolt.bin      lightning's bolt, 16x64 4-bit
+  racer_wet.bin       the road's colours (16-47) wet and snowy, by stage
   racer_flash.bin     lightning: the night stage's colours 16-111 lit up
   racer_gen.inc       the sizes and where each object's patterns are, for
                       racer.s
@@ -1090,6 +1091,14 @@ def main():
     # lightning in the night stage: its road and sky colours (16-111) lit up
     flash = [lerp(c, (215, 220, 255), 0.62) for c in pals[3][:96]]
     open(os.path.join(out, "racer_flash.bin"), "wb").write(pal_bytes(flash))
+    # the road's colours (16-47) in the weather, by stage: wet (darker,
+    # a blue sheen), then snowy (toward a grey-white slush)
+    wet = []
+    for st in range(4):
+        cols = pals[st][:32]
+        wet += [lerp(c, (20, 28, 48), 0.30) for c in cols]
+        wet += [lerp(c, (214, 220, 232), 0.28) for c in cols]
+    open(os.path.join(out, "racer_wet.bin"), "wb").write(pal_bytes(wet))
     fade = bytearray()
     for t in range(4):
         a, b = pals[t][:96], pals[(t + 1) % 4][:96]

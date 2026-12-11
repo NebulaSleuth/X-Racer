@@ -3121,7 +3121,7 @@ physics:
 @noacc: lda joy
         and #JOY_DOWN
         beq :+
-        lda #90                         ; braking
+        lda gbrake                      ; braking (90; less in the wet)
         bne @sub
 :       lda #8                          ; rolling
 @sub:   sta t0
@@ -3208,17 +3208,17 @@ physics:
         sbc stv                         ; twitchy)
         beq @sadd
         bmi @sdn
-        cmp #STVSTEP
+        cmp gstep                       ; (gstep: less in snow)
         bcc @snap
         lda stv
         clc
-        adc #STVSTEP
+        adc gstep
         jmp @sst
-@sdn:   cmp #<-STVSTEP
+@sdn:   cmp gstepn
         bcs @snap
         lda stv
         sec
-        sbc #STVSTEP
+        sbc gstep
         jmp @sst
 @snap:  lda t1
 @sst:   sta stv
@@ -3241,6 +3241,7 @@ physics:
         lda plath
         sbc cent + 1
         sta plath
+        jsr wx_push                     ; (more in the wet; A = plath)
         bmi @negc                       ; at most 600 either side
         lda platl
         cmp #<601
@@ -3568,6 +3569,9 @@ fade:   lda fade_t
         sta VICX_P0_DATA
         lda #0
         jsr dma_go
+        lda fade_t                      ; (the last: the road wet or snowy
+        bne fade_no                     ; again)
+        jmp wx_road
 fade_no:
         rts
 
@@ -5612,6 +5616,8 @@ wx_init:
         sta sprline
         lda #1                          ; (vrand: never 0)
         sta vseed
+        ldy #0                          ; dry
+        jsr wx_grip
         ldx #0
         txa
 :       sta SPRTAB0 + 256,x
@@ -5635,7 +5641,7 @@ weather_set:
         bcc :++
         lda #0
         sta wkind
-:       rts
+:       jmp wx_road
 :       jsr rand                        ; light, medium or heavy (0-2)
         and #3
         cmp #3
@@ -5650,9 +5656,11 @@ wx_load:
 :       jsr drop_new
         jsr vrand
         sta pyl,x
+        jsr vrand
+        sta pph,x
         dex
         bpl :-
-        rts
+        jmp wx_road
 
 ; Drop X anew at the top (32 lines over the window): x 0-382, its speed
 ; and pattern, a flake either way round.  Uses A, Y.
@@ -5747,7 +5755,7 @@ wx_keys:
         bcc :+
         lda #0                          ; 1: none
         sta wkind
-        rts
+        jmp wx_road
 :       lsr
         bcc :+
         lda #1                          ; 2: rain
@@ -5798,7 +5806,8 @@ lt_r:   rts
 @out:   lda #<(PAL + 3 * 960)           ; out: the stage's own colours
         ldx #>(PAL + 3 * 960)
         ldy #^(PAL + 3 * 960)
-        jmp pal_src
+        jsr pal_src
+        jmp wx_road                     ; (and the road wet again)
 @new:   lda stage
         cmp #3
         bne lt_r
@@ -5890,9 +5899,106 @@ pal_src:
         DMA_WAIT
         rts
 
+; The grip for weather Y (0 dry, 1 rain, 2 snow): the steering's step,
+; the brakes, the curve's push (more: wx_push).
+wx_grip:
+        lda grip_st,y
+        sta gstep
+        eor #$FF
+        clc
+        adc #1
+        sta gstepn
+        lda grip_br,y
+        sta gbrake
+        sty gpush
+        rts
+
+; (physics) In the wet the curve pushes harder: + cent / 4 in rain, + cent
+; / 2 in snow, off plat.  Returns A = plath (its flags).  Uses A, X.
+wx_push:
+        ldx gpush
+        beq @r
+        lda cent + 1
+        sta wpl + 1
+        lda cent
+        sta wpl
+        lda push_sh - 1,x               ; (rain: two halvings, snow: one)
+        tax
+:       lda wpl + 1
+        cmp #$80
+        ror wpl + 1
+        ror wpl
+        dex
+        bne :-
+        sec
+        lda platl
+        sbc wpl
+        sta platl
+        lda plath
+        sbc wpl + 1
+        sta plath
+@r:     lda plath
+        rts
+
+; The road's colours (16-47) for the weather in a game: wet or snowy
+; (WET, by stage), else the stage's own (PAL).  Descriptor 0.
+wx_road:
+        lda state
+        cmp #ST_PLAY
+        beq :+
+        rts
+:       DMA_WAIT
+        lda wkind
+        beq @dry
+        lda stage                       ; WET + (stage * 2 + kind - 1) * 128
+        asl
+        clc
+        adc wkind
+        sec
+        sbc #1
+        lsr
+        sta t1
+        lda #0
+        ror
+        clc
+        adc #<WET
+        sta t0
+        lda t1
+        adc #>WET
+        sta t1
+        lda #^WET
+        adc #0
+        sta t2
+        jmp @go
+@dry:   ldx stage
+        lda pal_sl,x
+        sta t0
+        lda pal_sm,x
+        sta t1
+        lda pal_sh,x
+        sta t2
+@go:    XRAM_TO_VRAM PAL, VICX_PALETTE + 16 * 4, 32 * 4
+        VICX_P0_SET VICX_DMADESC + 2, VICX_STEP_1
+        lda t0
+        sta VICX_P0_DATA
+        lda t1
+        sta VICX_P0_DATA
+        lda t2
+        sta VICX_P0_DATA
+        lda #0
+        jsr dma_go
+        DMA_WAIT
+        rts
+
 ; Each step (from panel_vis): the drops move and go into this step's
 ; table, wn of them on (none in the demo), the rest of dmax off.
 weather_spr:
+        ldy #0                          ; the grip: the weather's in a game
+        lda state
+        cmp #ST_PLAY
+        bne :+
+        ldy wkind
+:       jsr wx_grip
         lda #0
         sta wn
         lda state
@@ -5940,10 +6046,10 @@ weather_spr:
         sty wysave
         jsr drop_move
         ldy wysave
-        lda pxl,x
+        lda wdxl
         sta (ptr),y
         iny
-        lda pxh,x
+        lda wdxh
         and #3
         ora wsize
         ora pfl,x
@@ -5989,8 +6095,8 @@ weather_spr:
         jmp @one
 
 ; Drop X a step on: down its speed a frame, rain across a quarter of it
-; (its slant), snow swaying a pixel a step; past the bottom anew, rain off
-; the right in again at the left.  Uses A, Y.
+; (its slant), snow swaying (wdx: where it shows); past the bottom anew,
+; rain off the right in again at the left.  Uses A, Y.
 drop_move:
         lda dt
         sta wcnt
@@ -6013,22 +6119,34 @@ drop_move:
         inc pxh,x
 :       dec wcnt
         bne @fr
+        lda pxl,x                       ; where it shows: x, and for snow
+        sta wdxl                        ; a sway (a sine, its own phase and
+        lda pxh,x                       ; pace: 1 or 2 a frame)
+        sta wdxh
         lda wkind
         cmp #2
         bcc @chk
-        lda fcount                      ; snow: one way 32 frames, then the
-        asl                             ; other (by its flip: half of them
-        eor pfl,x                       ; the other way round)
-        and #$40
-        beq @right
-        lda pxl,x
-        bne :+
-        dec pxh,x
-:       dec pxl,x
-        jmp @chk
-@right: inc pxl,x
-        bne @chk
-        inc pxh,x
+        lda dt
+        ldy pfl,x
+        beq :+
+        asl
+:       clc
+        adc pph,x
+        sta pph,x
+        lsr
+        lsr
+        tay
+        lda swt,y
+        ldy #0
+        cmp #$80
+        bcc :+
+        dey
+:       clc
+        adc wdxl
+        sta wdxl
+        tya
+        adc wdxh
+        sta wdxh
 @chk:   lda pyh,x                       ; past line 304 (272 + 32): anew
         beq :+
         lda pyl,x
@@ -6345,6 +6463,18 @@ wn_tab:   .byte 12, 20, 32, 10, 18, 28      ; drops, rain then snow by level,
 rspd4:    .byte 8, 9, 10, 11                ; rain's fall a frame
 rpat4:    .byte <(P_WX + 0), <(P_WX + 8), <(P_WX + 16), <(P_WX + 24)
 sspd4:    .byte 1, 1, 2, 2                  ; snow's
+grip_st:  .byte STVSTEP, STVSTEP, 1         ; the steering's step: dry, rain, snow
+grip_br:  .byte 90, 60, 45                  ; the brakes
+push_sh:  .byte 2, 1                        ; the curve's extra: cent >> this
+swt:                                        ; snow's sway, a sine of 64, +-6
+          .byte <0, <1, <1, <2, <2, <3, <3, <4
+          .byte <4, <5, <5, <5, <6, <6, <6, <6
+          .byte <6, <6, <6, <6, <6, <5, <5, <5
+          .byte <4, <4, <3, <3, <2, <2, <1, <1
+          .byte <0, <-1, <-1, <-2, <-2, <-3, <-3, <-4
+          .byte <-4, <-5, <-5, <-5, <-6, <-6, <-6, <-6
+          .byte <-6, <-6, <-6, <-6, <-6, <-5, <-5, <-5
+          .byte <-4, <-4, <-3, <-3, <-2, <-2, <-1, <-1
 spat4:    .byte <(P_WX + 32), <(P_WX + 36), <(P_WX + 40), <(P_WX + 44)
 lane_hi: .byte >-LANE, 0, >LANE, >370
 buf_exl: .byte >EXL0, >EXL1
@@ -6617,6 +6747,14 @@ wsize:      .res 1              ; the drops' size bits
 wattr:      .res 1              ; and attributes
 wysave:     .res 1
 wtmp:       .res 1
+pph:        .res NDROP          ; snow's sway phase
+wdxl:       .res 1              ; a drop's x as shown
+wdxh:       .res 1
+gstep:      .res 1              ; the grip: the steering's step
+gstepn:     .res 1              ; (and minus it)
+gbrake:     .res 1              ; the brakes
+gpush:      .res 1              ; the curve's extra push (0 none)
+wpl:        .res 2
 vseed:      .res 2              ; the weather's dice
 bolt_x:     .res 1              ; the bolt: x - 40
 bolt_f:     .res 1              ; and its flip
