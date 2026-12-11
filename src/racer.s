@@ -3447,18 +3447,8 @@ checkpoint:
         lda state                       ; (in a game: more time, CHECKPOINT;
         cmp #ST_PLAY                    ; the demo keeps its title)
         bne @fade
-        lda tsec
-        clc
-        adc #30                         ; (16 when it gets hard again)
-        cmp #100
-        bcc :+
-        lda #99
-:       sta tsec
-        lda #<msg_check
-        ldx #>msg_check
-        jsr message
-        jsr nos_cp                      ; (a nitro charge; the stage's weather)
-@fade:  lda #16                         ; fade from the last stage's colours
+        jsr cp_time                     ; (less time each checkpoint; a nitro
+@fade:                                  ; charge; the stage's weather)  lda #16                         ; fade from the last stage's colours
         sta fade_t
         lda stage
         sec
@@ -6334,7 +6324,51 @@ nos_new:
         sta f_was
         lda #0
         sta qmode
+        sta cp_n
         jmp weather_set
+
+; A checkpoint in a game: the time it gives, CP_T0 s at the first, CP_DT
+; less at each after, CP_MIN at least (the game gets harder); CHECKPOINT
+; +nn; then nitro's charge and the stage's weather.
+CP_T0   = 30
+CP_DT   = 2
+CP_MIN  = 14
+cp_time:
+        lda #CP_T0
+        ldx cp_n
+        beq @b
+:       sec
+        sbc #CP_DT
+        dex
+        bne :-
+@b:     cmp #CP_MIN
+        bcs :+
+        lda #CP_MIN
+:       sta cp_b
+        lda cp_n                        ; (counted to where it stops mattering)
+        cmp #(CP_T0 - CP_MIN) / CP_DT
+        bcs :+
+        inc cp_n
+:       lda tsec
+        clc
+        adc cp_b
+        cmp #100
+        bcc :+
+        lda #99
+:       sta tsec
+        ldy #15                         ; CHECKPOINT +nn
+:       lda msg_cpb,y
+        sta msg_buf,y
+        dey
+        bpl :-
+        lda cp_b
+        jsr two
+        stx msg_buf + 13
+        sta msg_buf + 14
+        lda #<msg_buf
+        ldx #>msg_buf
+        jsr message
+        ; falls into nos_cp
 
 ; A checkpoint: a charge more, then the stage's weather.
 nos_cp: lda nos_n
@@ -7053,7 +7087,7 @@ panel_tab:
         PANEL_SP 160, 104, P_PANEL + 256, 0
         PANEL_SP 224, 104, P_PANEL + 320, 0
 msg_go:    SCR "    GO  GO  GO  "
-msg_check: SCR "   CHECKPOINT   "
+msg_cpb:   SCR " CHECKPOINT +nn "
 msg_over:  SCR "    TIME  UP    "
 msg_nos:   SCR "     NITRO      "
 msg_quit:  SCR "QUIT GAME?  Y/N "
@@ -7263,6 +7297,9 @@ f_was:      .res 1              ; fire as last step
 n_was:      .res 1              ; N as last step
 s_was:      .res 1              ; RUN/STOP as last step
 qmode:      .res 1              ; 1: QUIT GAME? asks, the game frozen
+cp_n:       .res 1              ; checkpoints passed this game (to 8)
+cp_b:       .res 1              ; the time this one gives
+msg_buf:    .res 16             ; a message made up (CHECKPOINT +nn)
 .ifdef RACER_QUIT
 q_t:        .res 1
 .endif
