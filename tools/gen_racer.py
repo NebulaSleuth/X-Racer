@@ -184,38 +184,9 @@ def sky_colours(t):
     return out                              # 64: entries 48-111
 
 
-# The night's headlights: the road's colours by depth band (road_colours'
-# indices: 0-2 grass, kerb, asphalt of the near rows; 5-7, 8-10, 11-13 the
-# same in the bands further off; 14 the far lane) scaled by LIGHT (the
-# grass by GLOW: the lamps aim at the road), the near band warmer.  The
-# lane and edge lines (3, 4) keep their colours (paint shines), but in the
-# dark copy index 3 is asphalt, so it is lit as asphalt.
-LIGHT = (1.9, 1.3, 0.8, 0.5)
-GLOW = (1.4, 1.1, 0.75, 0.5)
-LIGHT_WARM = (255, 236, 190)
-
-
-def headlights(cols, dark_copy):
-    def scale(c, f):
-        return tuple(min(255, round(v * f)) for v in c)
-    out = list(cols)
-    for band in range(4):
-        base = 0 if band == 0 else 2 + 3 * band
-        for role in range(3):
-            f = (GLOW if role == 0 else LIGHT)[band]
-            c = scale(cols[base + role], f)
-            out[base + role] = lerp(c, LIGHT_WARM, 0.12) if band == 0 else c
-    if dark_copy:
-        out[3] = out[2]
-    out[14] = scale(cols[14], 0.6)
-    return out
-
-
 def palette(t):
     """Entries 16-255 (240 x RGB) for stage t."""
     light, dark = road_colours(t)
-    if t == "dusk":                                         # (the night)
-        light, dark = headlights(light, False), headlights(dark, True)
     pal = [(0, 0, 0)] + light + [(0, 0, 0)] + dark        # 16-47
     pal += sky_colours(t)                                   # 48-111
     for bank in (7, 8, 9, 10):
