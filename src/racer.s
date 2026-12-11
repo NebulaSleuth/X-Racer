@@ -4795,9 +4795,10 @@ hz_spawn:
         inc haz_z + 2
 :       rts
 
-; Hazard X passed under the car: within 110 across of the car, a slide
-; (no steering for a while, the car drifting one way; oil also takes a
-; quarter of the speed).  Keeps X.
+; Hazard X passed under the car: within 36 across of the car (dead on), a
+; spin as in a crash, at half the speed; within 110, a slide (no
+; steering for 70 frames on ice, 50 on oil, the car drifting one way; oil
+; also takes a quarter of the speed).  Keeps X.
 hz_hit: lda o_kind,x
         cmp #OT_ICE
         bcc @rts
@@ -4818,13 +4819,27 @@ hz_hit: lda o_kind,x
         lda t0
         cmp #110
         bcs @rts
-        lda slide
+        cmp #36
+        bcs @slide
+        lda crash                       ; dead on: a spin
         bne @rts
-        lda #45
+        lda #50
+        sta crash
+        jsr rand
+        and #1
+        sta spin_dir
+        lsr spdh
+        ror spdl
+        lda #0
+        sta slide
+        rts
+@slide: lda slide
+        bne @rts
+        lda #70
         ldy o_kind,x
         cpy #OT_ICE
         beq :+
-        lda #30
+        lda #50
 :       sta slide
         jsr rand                        ; drifting left or right
         and #1
@@ -5795,7 +5810,7 @@ glyph:  lda #0
 
 quarter: .byte 0, 64, 128, 192
 lane_lo: .byte <-LANE, 0, <LANE, <370       ; (and the grass, for a test)
-hz_drift: .byte <-7, 7                      ; a slide's sideways speed
+hz_drift: .byte <-10, 10                    ; a slide's sideways speed
 lane_hi: .byte >-LANE, 0, >LANE, >370
 buf_exl: .byte >EXL0, >EXL1
 buf_exh: .byte >EXH0, >EXH1

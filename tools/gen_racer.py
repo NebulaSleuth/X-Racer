@@ -786,28 +786,48 @@ def lamp(u, v):
     return 0
 
 
+def blob(u, v, cx, cy, rx, ry, seed):
+    """Inside a ragged patch: its edge wanders with the angle (a few sine
+    lobes), so it is no ellipse; also how far in (0 the edge, 1 the middle)."""
+    dx, dy = (u - cx) / rx, (v - cy) / ry
+    r = math.hypot(dx, dy)
+    a = math.atan2(dy, dx)
+    edge = (0.78 + 0.13 * math.sin(3 * a + seed) + 0.08 * math.sin(5 * a + 2.3 * seed)
+            + 0.05 * math.sin(11 * a + 0.7 * seed))
+    return r < edge, 1 - r / edge
+
+
 def ice(u, v):
-    """A patch of ice lying on the road (seen from low: flat): pale blue,
-    white streaks, a darker blue edge."""
-    d = ((u - 0.5) / 0.5) ** 2 + ((v - 0.5) / 0.5) ** 2
-    if d > 1:
+    """A patch of ice lying on the road: ragged, a little patch beside it,
+    pale blue with white cracks and a darker rim."""
+    for cx, cy, rx, ry, seed in ((0.46, 0.55, 0.44, 0.44, 1.3), (0.88, 0.35, 0.11, 0.3, 4.1),
+                                 (0.1, 0.3, 0.08, 0.25, 2.2)):
+        inside, depth = blob(u, v, cx, cy, rx, ry, seed)
+        if inside:
+            break
+    else:
         return 0
-    if d > 0.72:
+    if depth < 0.14:
         return GLD
-    if (u * 6 + v * 1.5) % 1 < 0.18 and 0.15 < u < 0.85:
-        return WHT
-    return CHR if v < 0.45 else GLL
+    for k, (a, b2) in enumerate(((0.9, 0.12), (-0.6, 0.55), (2.4, -0.8))):
+        if abs(v - (a * (u - 0.5) + 0.5 + b2 * 0.3)) < 0.06 and 0.15 < u < 0.82:
+            return WHT                                  # cracks
+    return CHR if (u + v * 0.4) % 0.37 < 0.08 else GLL
 
 
 def oil(u, v):
-    """An oil slick: black, a grey sheen, a blue glint."""
-    d = ((u - 0.5) / 0.5) ** 2 + ((v - 0.5) / 0.5) ** 2
-    d += 0.18 * math.sin(u * 19) * math.cos(v * 7)
-    if d > 1:
+    """An oil slick: a ragged black splash, droplets round it, a curved grey
+    sheen and a blue glint."""
+    inside, depth = blob(u, v, 0.5, 0.52, 0.4, 0.42, 0.6)
+    if not inside:
+        for cx, cy, r in ((0.06, 0.5, 0.05), (0.93, 0.4, 0.045), (0.85, 0.8, 0.035), (0.18, 0.15, 0.04)):
+            if ((u - cx) / r) ** 2 + ((v - cy) / (r * 3.5)) ** 2 < 1:
+                return O
         return 0
-    if 0.25 < v < 0.45 and 0.3 < u < 0.62:
-        return GREY
-    if 0.4 < v < 0.6 and 0.62 < u < 0.7:
+    s = (u - 0.45) ** 2 * 3 + (v - 0.62) ** 2
+    if 0.045 < s < 0.075 and v < 0.5 and 0.22 < u < 0.6:
+        return GREY                                     # the sheen: an arc
+    if abs(u - 0.66) < 0.035 and abs(v - 0.58) < 0.09:
         return GLD
     return O
 
@@ -827,8 +847,8 @@ OBJECTS = [
     ("rock", 12, 0.7, 0.60, rock),
     ("sign", 13, 0.95, 0.74, sign),
     ("lamp", 14, 2.2, 1.0, lamp),
-    ("ice", 7, 0.22, 1.0, ice),                   # hazards, lying on the road: these
-    ("oil", 7, 0.22, 0.85, oil),                  # two last (racer.s: OT_ICE on)
+    ("ice", 7, 0.2, 1.0, ice),                    # hazards, lying on the road: these
+    ("oil", 7, 0.2, 0.9, oil),                    # two last (racer.s: OT_ICE on)
 ]
 
 
