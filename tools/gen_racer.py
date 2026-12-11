@@ -496,6 +496,57 @@ def rival(u, v):
     return B2 if v < 0.60 else B1
 
 
+def truck(u, v):
+    """A box truck from behind: the cargo box's two doors (lock bars,
+    hinges, a stripe), the bumper with its lights, mud flaps, twin wheels
+    (body indices 2-6)."""
+    c = abs(u - 0.5)
+    if v >= 0.88:                                   # twin wheels, the shade under it
+        tu = abs(c - 0.33)
+        if tu < 0.12 and not (v > 0.96 and tu > 0.09):
+            return O if v < 0.90 or tu < 0.008 else TYRE
+        if c < 0.42 and v < 0.92:
+            return O
+        return 0
+    if v < 0.02:
+        return 0
+    if v >= 0.78:                                   # the bumper
+        if c > 0.47:
+            return 0
+        if v >= 0.845 and 0.27 < c < 0.40:
+            return O                                # a mud flap
+        if v < 0.795 or c > 0.455:
+            return O
+        if 0.31 < c < 0.45 and v < 0.84:            # the lights
+            return RED if c < 0.40 else AMB
+        k = plate(c, v, 0.08, 0.80, 0.86)
+        if k:
+            return k
+        return GREY if v < 0.83 else TYRE
+    hw = 0.48                                       # the cargo box
+    if c > hw:
+        return 0
+    if c > hw - 0.02 or v < 0.04:
+        return O
+    if v < 0.075:                                   # the roof's lip, marker lights
+        return AMB if hw - 0.09 < c < hw - 0.03 else B4
+    if v > 0.75:
+        return B0                                   # the sill
+    if c < 0.008:
+        return O                                    # the doors' seam
+    if c > hw - 0.06 and any(abs(v - h) < 0.025 for h in (0.17, 0.43, 0.67)):
+        return CHR                                  # hinges
+    if any(abs(c - b) < 0.013 for b in (0.10, 0.30)) and 0.09 < v < 0.73:
+        return CHR                                  # lock bars
+    if abs(v - 0.46) < 0.03 and 0.03 < c < 0.085:
+        return GREY                                 # the handles
+    if 0.53 < v < 0.59:
+        return WHT if v < 0.56 else B4              # a stripe
+    if c > hw - 0.04 or v < 0.09:
+        return B1
+    return B3 if v < 0.32 else B2
+
+
 def player(u, v, turn=0.0):
     """The player's car: a low, wide coupe from behind.  `turn' (0-1) is
     the car turning left, a little: the cabin a pixel to the left, a
@@ -843,6 +894,7 @@ def oil(u, v):
 # lamp 2.4 cars tall, a bush or a rock lower than a car.
 OBJECTS = [
     ("car", 8, 0.62, 1.0, rival),
+    ("truck", 10, 1.0, 1.0, truck),               # (racer.s: OT_CAR, OT_TRUCK the vehicles)
     ("tree", 11, 1.15, 0.94, tree),
     ("palm", 11, 1.6, 1.0, palm),
     ("pine", 11, 1.8, 1.0, pine),

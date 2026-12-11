@@ -51,12 +51,14 @@
 ; steps, copied from XRAM.  The timer gains time at each checkpoint; at 0,
 ; TIME UP and back to the demo, which drives itself.  Joystick in port 2
 ; (fire or up: accelerate, down: brake), or the keys A and D (steer), W or
-; space (accelerate) and S (brake).  P pauses (the picture stays) and
-; goes on.  Test keys for the weather in a game: 1 none, 2 rain, 3 snow
+; space (accelerate) and S (brake).  Nitro: fire tapped twice (let go,
+; press again at once) or N; NOS on the HUD shows the charges (3 a game,
+; one more a checkpoint).  P pauses (the picture stays) and goes on.  Test keys for the weather in a game: 1 none, 2 rain, 3 snow
 ; (pressed again: light, medium, heavy in turn), 4 lightning (stage 4).
 ;
 ; Test builds (VICX_DEMO_DEFS; the exit code comes through VICE's
 ; -debugcart):
+;   RACER_NOS       with RACER_PLAY: nitro whenever a charge is left, at the top
 ;   RACER_PLAY      a game at once, driven by the autopilot (=2: into the
 ;                   traffic, =3: on the grass among the roadside objects)
 ;   RACER_HITS      exit code: the collisions in 600 steps
@@ -82,7 +84,8 @@ NEED_XRAM_MB = 2
 NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FEAT_WINDOWS
 HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
-CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
+CPU_TEXT     = HUDTXT + 7 * 8       ; demo.inc's "FPS nn": shown nowhere (text
+                                    ; sprite 2 shows nitro's charges)
 .if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO)
 LD_IN        = $5700                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
@@ -152,7 +155,7 @@ S_PANEL = 7                     ; 7-12: the menu's panel (behind the text)
 S_CAR   = 13                    ; and 14: the player's car
 S_OBJ   = 15                    ; objects, nearest first
 NOBJ    = 16
-NRIV    = 5                     ; objects 0-4 are the rival cars
+NRIV    = 7                     ; objects 0-6 are the traffic (cars, trucks)
 S_BOLT  = S_OBJ + NOBJ          ; 31: lightning's bolt (behind the rest)
 S_DROP  = S_BOLT + 1            ; 32-: the weather's drops, as many as the
 NDROP   = 64                    ; chip has entries for (dmax; the C64U: 32)
@@ -1395,12 +1398,12 @@ track:
         dex
 :       stx mA + 1
         lda spdh                        ; the distance a frame: 2.25 speed
+        lsr                             ; (2 speed + speed / 4: 9 speed
+        lsr                             ; would not fit a byte with nitro)
+        sta mB
+        lda spdh
         asl
-        asl
-        asl
-        adc spdh
-        lsr
-        lsr
+        adc mB
         sta mB
         lda #0
         sta mB + 1
@@ -3137,14 +3140,8 @@ physics:
         beq @lim
 :       lda #0
         sta spdl
-@lim:   lda spdh                        ; not past the top speed
-        cmp #>MAXSPD
-        bcc :+
-        lda #>MAXSPD
-        sta spdh
-        lda #0
-        sta spdl
-:       ; off the road (on the grass): slower
+@lim:   jsr nos_lim                     ; not past the top speed (nitro's)
+        ; off the road (on the grass): slower
         lda plath
         bpl :+
         sec
@@ -3293,6 +3290,7 @@ physics:
         inc o_z2,x
 :       dex
         bpl :--
+        jsr traffic                     ; (lane changes)
         lda hit_t
         beq :+
         dec hit_t
@@ -3336,7 +3334,7 @@ new_game:
         lda #NOBJ
         sta onmax
         jsr song_set                    ; the song from its start
-        jsr weather_set
+        jsr nos_new                     ; (nitro's charges; the weather)
         lda #0
         jsr layout
         lda #60                         ; (a stage: about 21 s at the top;
@@ -3411,14 +3409,11 @@ reset_run:
         sta haz_z + 2
         ldx #NRIV - 1
 :       stx ob
-        txa                             ; 3000 + 6144 i ahead
+        txa                             ; 3000 + 4096 i ahead
         asl
         asl
         asl
-        sta t0
         asl
-        clc
-        adc t0
         sta t0
         lda #<3000
         sta o_z0,x
@@ -3440,44 +3435,7 @@ reset_run:
         sta scen_z + 2
         rts
 
-; Rival X: a lane, a speed, its kind and colour.
-rival:  lda #0
-        sta o_vis,x
-        lda #1
-        sta o_act,x
-        lda #OT_CAR
-        sta o_kind,x
-        jsr rand
-        and #3
-        cmp #3
-        bne :+
-        lda #1
-:       tay
-        lda lane_lo,y
-        sta o_latl,x
-        lda lane_hi,y
-        sta o_lath,x
-        jsr rand
-        and #7
-        clc
-        adc #11                         ; 11-18 units a frame
-        sta o_spdh,x
-        jsr rand
-        sta o_spdl,x
-        jsr rand
-        and #3
-        cmp #3
-        bne :+
-        lda #0
-:       clc
-        adc #8                          ; banks 8-10
-        sta o_bank,x
-        lda #0
-        sta o_flip,x
-        sta o_zf,x
-        lda #$FF
-        sta o_size,x
-        rts
+; (rival, a car of the traffic: with the weather's code, at $B200)
 
 ; A new lap quarter: CHECKPOINT, time, and the next stage's colours.
 checkpoint:
@@ -3495,7 +3453,7 @@ checkpoint:
         lda #<msg_check
         ldx #>msg_check
         jsr message
-        jsr weather_set                 ; (the new stage's weather)
+        jsr nos_cp                      ; (a nitro charge; the stage's weather)
 @fade:  lda #16                         ; fade from the last stage's colours
         sta fade_t
         lda stage
@@ -3596,6 +3554,7 @@ state_run:
 .ifdef RACER_PLAY
         jsr pilot
 .endif
+        jsr nos_step                    ; (nitro: a double tap, or N)
         lda tsec
         bne @msg
         lda #ST_OVER
@@ -3874,10 +3833,15 @@ hit:    inc hits
         lda #25
         sta hit_t
         lda o_kind,x
-        cmp #OT_CAR
-        bne @scen
+        cmp #OT_TRUCK + 1               ; (a car or a truck)
+        bcs @scen
         lsr spdh                        ; half speed, and away from it
         ror spdl
+        lda o_kind,x                    ; (a truck: a quarter)
+        beq :+
+        lsr spdh
+        ror spdl
+:
         lda #48
         sta t0
         lda #0
@@ -4163,11 +4127,11 @@ objects:
         bne @off
 :       rts
 
-; Rival X again, 26000-30000 ahead of the car.
+; Rival X again, 18400-22300 ahead of the car.
 ahead:  jsr rand
         and #$0F
         clc
-        adc #$65
+        adc #$48
         adc pos1
         sta o_z1,x
         lda pos2
@@ -4345,8 +4309,9 @@ project:
         cmp hid_lo
         bcs @out
 :       tay                             ; its size: too small to see?
-        lda o_kind,x
-        bne :+
+        lda o_kind,x                    ; (vehicles: their own scale)
+        cmp #OT_TRUCK + 1
+        bcs :+
         lda csz,y
         jmp @sz
 :       lda ssz,y
@@ -6164,6 +6129,356 @@ drop_move:
         lda #0
         sta pxh,x
 :       rts
+
+; --- traffic and nitro ------------------------------------------------------------
+; (Also here at $B200, with the weather.)  The traffic: NRIV vehicles of
+; three types (rk_*): fast cars, slow cars and box trucks; some cars change
+; lanes now and then.  Nitro: charges (NOS_N0 a game, one more a
+; checkpoint, NOS_MAX at most), fired by a double tap of fire or the key
+; N; a burn of NOS_T frames pulls to NOS_TOP, then the speed eases back to
+; MAXSPD.  All from the game's state, its dice (rand) and its frames, so
+; the same everywhere (for a game over the network, later).
+NOS_N0  = 3
+NOS_MAX = 5
+NOS_T   = 150                   ; frames a burn (3 s on PAL)
+NOS_TOP = 36                    ; its top speed (360 km/h)
+NOS_ACC = 40                    ; its pull, 256ths a frame
+NOS_EASE = 24                   ; after it: back to MAXSPD by this a frame
+NOS_TAP = 12                    ; frames between a release and the press
+LC_V    = 6                     ; a lane change: units a frame across
+
+; Rival X: a type (rk_*: its kind and speed), a lane, a colour; a car of
+; the faster two types changes lanes half the time (r_lc: the frames to the
+; next change, 0 never).
+rival:  lda #0
+        sta o_vis,x
+        sta o_flip,x
+        sta o_zf,x
+        sta r_mv,x
+        sta r_lc,x
+        lda #1
+        sta o_act,x
+        lda #$FF
+        sta o_size,x
+        jsr rand                        ; the lane: 0-2 (3: the middle)
+        and #3
+        cmp #3
+        bne :+
+        lda #1
+:       sta r_ln,x
+        tay
+        lda lane_lo,y
+        sta o_latl,x
+        lda lane_hi,y
+        sta o_lath,x
+        jsr rand                        ; the type
+        and #7
+        sta t1
+        tay
+        lda rk_kind,y
+        sta o_kind,x
+        lda rk_spd,y
+        sta t0
+        jsr rand
+        sta o_spdl,x
+        and #3                          ; its speed: + 0-3
+        clc
+        adc t0
+        sta o_spdh,x
+        jsr rand                        ; banks 8-10
+        and #3
+        cmp #3
+        bne :+
+        lda #0
+:       clc
+        adc #8
+        sta o_bank,x
+        lda o_kind,x                    ; a car: half of them change lanes
+        bne @done
+        jsr rand
+        lsr
+        bcc @done
+        and #63
+        adc #40
+        sta r_lc,x
+@done:  rts
+
+; Each frame: the lane changes.  A changer's time up: when it is well
+; ahead of the car (2048 at least: seen coming) and the next lane is clear
+; near it, it moves over (r_mv, LC_V a frame); else it tries again soon.
+traffic:
+        ldx #NRIV - 1
+@r:     lda o_act,x
+        beq @next
+        lda r_mv,x
+        bne @move
+        lda r_lc,x
+        beq @next
+        dec r_lc,x
+        bne @next
+        jsr lc_try
+        jmp @next
+@move:  ldy #0                          ; across by r_mv
+        cmp #$80
+        bcc :+
+        dey
+:       clc
+        adc o_latl,x
+        sta o_latl,x
+        tya
+        adc o_lath,x
+        sta o_lath,x
+        ldy r_ln,x                      ; there?  (lat - the lane's) with
+        sec                             ; r_mv's sign, or 0: there
+        lda o_latl,x
+        sbc lane_lo,y
+        sta t0
+        lda o_lath,x
+        sbc lane_hi,y
+        bne :+
+        ldy t0
+        beq @there
+:       eor r_mv,x
+        bmi @next
+@there: ldy r_ln,x
+        lda lane_lo,y
+        sta o_latl,x
+        lda lane_hi,y
+        sta o_lath,x
+        lda #0
+        sta r_mv,x
+        jsr rand                        ; the next in 1.5-4 s
+        and #127
+        adc #72
+        sta r_lc,x
+@next:  dex
+        bpl @r
+        rts
+
+; Rival X's lane change, if it can now (keeps X; not t3: physics'
+; frame count).
+lc_try: sec                             ; well ahead of the car?
+        lda o_z0,x
+        sbc pos0
+        lda o_z1,x
+        sbc pos1
+        sta t0
+        lda o_z2,x
+        sbc pos2
+        bne @later
+        lda t0
+        cmp #>2048
+        bcc @later
+        ldy r_ln,x                      ; the lane: the middle from a side,
+        lda #1                          ; a side from the middle
+        cpy #1
+        bne :+
+        jsr rand
+        and #2
+:       sta t1
+        stx t2                          ; that lane clear within 1536?
+        ldy #NRIV - 1
+@o:     cpy t2
+        beq @on
+        lda o_act,y
+        beq @on
+        lda r_ln,y
+        cmp t1
+        bne @on
+        sec
+        lda o_z0,y
+        sbc o_z0,x
+        lda o_z1,y
+        sbc o_z1,x
+        sta kk
+        lda o_z2,y
+        sbc o_z2,x
+        beq @pos
+        cmp #$FF
+        bne @on
+        lda kk
+        cmp #<-6
+        bcs @later
+        bcc @on
+@pos:   lda kk
+        cmp #6
+        bcc @later
+@on:    dey
+        bpl @o
+        ldy #LC_V                       ; go: right if the lane is
+        lda t1                          ; further right
+        cmp r_ln,x
+        bcs :+
+        ldy #<-LC_V
+:       sta r_ln,x
+        tya
+        sta r_mv,x
+        rts
+@later: lda #16                         ; try again soon
+        sta r_lc,x
+        rts
+
+; A game: the charges, then the stage's weather.
+nos_new:
+        lda #NOS_N0
+        sta nos_n
+        lda #0
+        sta nos_t
+        sta tap_t
+        lda #JOY_FIRE                   ; (fire held from the menu: not a tap)
+        sta f_was
+        jmp weather_set
+
+; A checkpoint: a charge more, then the stage's weather.
+nos_cp: lda nos_n
+        cmp #NOS_MAX
+        bcs :+
+        inc nos_n
+:       jmp weather_set
+
+; Each step of a game: a double tap of fire (a press at most NOS_TAP
+; frames after a release, when moving) or the key N fires a charge.
+nos_step:
+        lda crash                       ; (a spin ends the burn)
+        beq :+
+        lda #0
+        sta nos_t
+:       lda tap_t
+        sec
+        sbc dt
+        bcs :+
+        lda #0
+:       sta tap_t
+        lda #$FF                        ; N: column 4, row 7
+        sta $DC02
+        lda #$EF
+        sta $DC00
+        lda $DC01
+        ldx #0
+        stx $DC02
+        eor #$FF
+        and #$80                        ; ($80: down)
+        tay
+        lda n_was
+        sty n_was
+        bne @tap                        ; (held: not again)
+        tya
+        bne @go
+@tap:
+.ifdef RACER_NOS
+        lda spdh                        ; (test: at the top, at once)
+        cmp #>MAXSPD - 1
+        bcs @go
+.endif
+        lda joy
+        and #JOY_FIRE
+        tax
+        eor f_was
+        beq @done                       ; (no change)
+        stx f_was
+        txa
+        beq @rel
+        lda tap_t                       ; a press: soon after a release?
+        beq @done
+        lda #0
+        sta tap_t
+        beq @go
+@rel:   lda spdh                        ; a release, moving: the window
+        cmp #8                          ; opens
+        bcc @done
+        lda #NOS_TAP
+        sta tap_t
+@done:  rts
+@go:    lda nos_n                       ; a charge left, not burning, no
+        beq @done                       ; spin or bump just now
+        lda nos_t
+        bne @done
+        lda crash
+        bne @done
+        lda hit_t
+        cmp #20
+        bcs @done
+        dec nos_n
+        lda #NOS_T
+        sta nos_t
+        lda #<msg_nos
+        ldx #>msg_nos
+        jmp message
+
+; Each frame of driving (physics): nitro's pull while it burns (a bump
+; ends it), else not past the top speed (eased back to it after a burn).
+nos_lim:
+        lda hit_t
+        cmp #20
+        bcc :+
+        lda #0
+        sta nos_t
+:       lda nos_t
+        beq @norm
+        dec nos_t
+        clc
+        lda spdl
+        adc #NOS_ACC
+        sta spdl
+        bcc :+
+        inc spdh
+:       lda spdh
+        cmp #NOS_TOP
+        bcc @ok
+        lda #NOS_TOP
+        bne @set
+@norm:  lda spdh
+        cmp #>MAXSPD
+        bcc @ok
+        sec
+        lda spdl
+        sbc #NOS_EASE
+        sta spdl
+        bcs :+
+        dec spdh
+:       lda #>MAXSPD
+        cmp spdh
+        bcc @ok
+@set:   sta spdh
+        lda #0
+        sta spdl
+@ok:    rts
+
+; Each step (hud): text sprite 2, NOS and a star a charge, in a game
+; (blinking while it burns); off in the demo.
+nos_hud:
+        ldy #2 * 8 + 7
+:       lda txt_spr,y
+        sta (spt),y
+        dey
+        cpy #2 * 8
+        bcs :-
+        lda state
+        cmp #ST_DEMO
+        beq @off
+        lda nos_t
+        beq @txt
+        lda frame_c
+        and #4
+        beq @txt
+@off:   lda #0
+        ldy #2 * 8 + VICX_S_YH
+        sta (spt),y
+@txt:   ldy #2
+:       lda txt_nos,y
+        sta HUDTXT + 16,y
+        dey
+        bpl :-
+        ldy #0
+@st:    lda #$20
+        cpy nos_n
+        bcs :+
+        lda #$2A                        ; (*)
+:       sta HUDTXT + 19,y
+        iny
+        cpy #NOS_MAX
+        bcc @st
+        rts
 .segment "HICODE"
 
 ; The stage's colours (sstage), from PAL.
@@ -6186,7 +6501,8 @@ pal_r:  rts
 
 ; The text this step (time, stage, speed, score), then at most ten
 ; changed characters blitted.
-hud:    lda state                       ; TIME nn, or the demo's title
+hud:    jsr nos_hud                     ; (nitro's charges)
+        lda state                       ; TIME nn, or the demo's title
         cmp #ST_DEMO
         bne @time
         jsr menu_draw                   ; the menu's lines, on the panel
@@ -6517,7 +6833,7 @@ spin_sh: .repeat 8, I
 txt_spr:
         TSPR 8, 6, 0                    ; TIME
         TSPR 160, 6, 1                  ; STAGE
-        TSPR 312, 6, 2                  ; FPS
+        TSPR 160, 22, 2                 ; NOS (nos_hud)
         TSPR 8, 22, 3                   ; KMH
         TSPR 64, 70, 4                  ; the message, double width
         TSPR 192, 70, 5
@@ -6639,6 +6955,11 @@ panel_tab:
 msg_go:    SCR "    GO  GO  GO  "
 msg_check: SCR "   CHECKPOINT   "
 msg_over:  SCR "    TIME  UP    "
+msg_nos:   SCR "     NITRO      "
+txt_nos:   SCR "NOS"
+; the traffic's types (racer.s rival): 2 trucks, 3 slow cars, 3 fast
+rk_kind:   .byte OT_TRUCK, OT_TRUCK, OT_CAR, OT_CAR, OT_CAR, OT_CAR, OT_CAR, OT_CAR
+rk_spd:    .byte 6, 6, 10, 10, 10, 15, 15, 15  ; units a frame (+ 0-3)
 msg_nospr:
         .byte "VIC-X BUILD: TOO FEW SPRITE ENTRIES.", 0
 
@@ -6831,6 +7152,14 @@ o_grp:      .res NOBJ
 o_hits:     .res NOBJ
 o_vis:      .res NOBJ           ; shown last step
 o_rr:       .res NOBJ           ; its depth row then
+r_ln:       .res NRIV           ; the traffic: the lane (0-2; moving: to)
+r_mv:       .res NRIV           ; moving across: units a frame (0: not)
+r_lc:       .res NRIV           ; frames to a lane change (0: never)
+nos_n:      .res 1              ; nitro: the charges
+nos_t:      .res 1              ; frames of the burn left
+tap_t:      .res 1              ; frames left for a double tap's press
+f_was:      .res 1              ; fire as last step
+n_was:      .res 1              ; N as last step
 .if .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO)
 dbg_n:      .res 2
 .endif
