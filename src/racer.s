@@ -2168,15 +2168,16 @@ compute:
         bcs @end
         ldy ri
         jmp @kset
-@clamp: lda sxh                         ; (scroll X 0-640: the road in sight)
-        bmi :+
-        lda #$80                        ; past 640
+@clamp: lda sxh                         ; far off the road: left of 0, the
+        bpl :+                          ; same copy's right side (its grass,
+        and #3                          ; the same shade: X mod 1024; a clamp
+        sta sxh                         ; to 0 put the road in sight, bent)
+        jmp @sxl
+:       cmp #4                          ; 768-1023 as it is; past 1023 (not
+        bcc @sxl                        ; met): 1023
+        lda #$FF
         sta sxl
-        lda #2
-        sta sxh
-        bne @sxl                        ; (always)
-:       lda #0                          ; left of 0
-        sta sxl
+        lda #3
         sta sxh
 @sxl:   lda sxl
 @exl2:  sta EXL0,x
