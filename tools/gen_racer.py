@@ -41,6 +41,7 @@ a PNG of each picture to look at.
   racer_panel2.bin    the same panel without the title (the INFORMATION pages)
   racer_wx.bin        the weather's drops: four rain 16x32, four snow 16x16
   racer_bolt.bin      lightning's bolt, 16x64 4-bit
+  racer_shadow.bin    the car's shadow in a jump, 64x8 8-bit
   racer_wet.bin       the road's colours (16-47) wet and snowy, by stage
   racer_flash.bin     lightning: the night stage's colours 16-111 lit up
   racer_gen.inc       the sizes and where each object's patterns are, for
@@ -1011,6 +1012,19 @@ def logo(text="RACER"):
     return out
 
 
+def shadow():
+    """The car's shadow on the road while it jumps: 64x8 8-bit (shown at
+    double width), an ellipse in the car bank's outline colour (entry 113),
+    its rim stippled."""
+    out = bytearray(64 * 8)
+    for y in range(8):
+        for x in range(64):
+            d = ((x + 0.5 - 32) / 29) ** 2 + ((y + 0.5 - 4) / 3.6) ** 2
+            if d < 0.7 or (d < 1 and (x + y) & 1):
+                out[y * 64 + x] = 7 * 16 + O
+    return bytes(out)
+
+
 def bolt():
     """A lightning bolt, 16x64 in the car's bank (shown at double width):
     a jagged white core in zigzag strokes with a pale glow, from the
@@ -1216,6 +1230,7 @@ def main():
     open(os.path.join(out, "racer_car.bin"), "wb").write(car)
     open(os.path.join(out, "racer_bolt.bin"), "wb").write(
         pack4([v for row in bolt() for v in row], 7))
+    open(os.path.join(out, "racer_shadow.bin"), "wb").write(shadow())
     open(os.path.join(out, "racer_wx.bin"), "wb").write(
         b"".join(pack4([v for row in img for v in row], 7) for img in weather()))
     pimg, corner, edge = panel()

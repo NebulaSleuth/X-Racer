@@ -129,6 +129,8 @@ WX_V    = FONT4_V               ; in a game: the falling weather's pattern
 BOLT_V  = $0DE00                ; lightning's bolt, 16x64 4-bit (after the HUD)
 P_BOLT  = BOLT_V / 32
 P_WX    = WX_V / 32
+SHADOW_V = FONT_V + 33 * 64     ; the car's shadow, 64x8 8-bit: the HUD font's
+P_SHADOW = SHADOW_V / 32        ; glyphs 33-40 (!"#$%&'(, never shown)
 LBL_V   = $0FE00                ; in a game: the SCORE label, 64x8 8-bit (the
 P_LBL   = LBL_V / 32            ; menu font's last 512 bytes; the weather's
                                 ; patterns end at $FE00)
@@ -165,8 +167,9 @@ S_OBJ   = 15                    ; objects, nearest first
 NOBJ    = 16
 NRIV    = 7                     ; objects 0-6 are the traffic (cars, trucks)
 S_BOLT  = S_OBJ + NOBJ          ; 31: lightning's bolt (behind the rest)
-S_DROP  = S_BOLT + 1            ; 32-: the weather's drops, as many as the
-NDROP   = 64                    ; chip has entries for (dmax; the C64U: 32)
+S_SHADOW = S_BOLT + 1           ; 32: the car's shadow in a jump
+S_DROP  = S_SHADOW + 1          ; 33-: the weather's drops, as many as the
+NDROP   = 63                    ; chip has entries for (dmax; the C64U: 31)
 NSPR    = S_DROP + NDROP        ; 96: the table's room
 
 G_PLAYER = %0001
@@ -3301,6 +3304,7 @@ physics:
 :       dex
         bpl :--
         jsr traffic                     ; (lane changes)
+        jsr jump                        ; (over a crest at speed: in the air)
         lda hit_t
         beq :+
         dec hit_t
@@ -4626,7 +4630,7 @@ car_sprite:
         beq :+
         dec t0
         dec t0
-:       lda t0
+:       jsr jump_y                      ; (A: t0, up by the jump)
         ldy #S_CAR * 8 + VICX_S_YL
         sta (spt),y
         ldy #(S_CAR + 1) * 8 + VICX_S_YL
@@ -4809,7 +4813,10 @@ hz_spawn:
 ; spin as in a crash, at half the speed; within 110, a slide (no
 ; steering for 70 frames on ice, 50 on oil, the car drifting one way; oil
 ; also takes a quarter of the speed).  Keeps X.
-hz_hit: lda o_kind,x
+hz_hit: lda lift + 1                     ; (in the air: over it)
+        cmp #JUMP_HI
+        bcs @rts
+        lda o_kind,x
         cmp #OT_ICE
         bcc @rts
         sec                             ; |lat - plat| < 110
@@ -6339,7 +6346,15 @@ nos_new:
         lda #0
         sta qmode
         sta cp_n
+        sta air
+        sta lift
+        sta lift + 1
+        sta vz
+        sta vz + 1
+        sta land_t
         sta score
+        XRAM_TO_VRAM SHADOW, SHADOW_V, SHADOW_LEN   ; (once is enough; cheap)
+        lda #0
         sta score + 1
         sta score + 2
         lda pos1                        ; (the block driven from)
@@ -6657,6 +6672,196 @@ sc_over:
 @over:  lda #<msg_over
         ldx #>msg_over
         jmp message
+
+; --- jumps -------------------------------------------------------------------------
+; Over a crest at speed the car leaves the road: each frame the road under
+; the car rises by vr (its speed times the block's grade: blk_gq, the grade
+; * 2/3, so vr = speed * gq / 256, 8.8 units); on the road the car's own
+; rise vz is vr, until the road falls away faster than gravity (JUMP_G)
+; can pull the car down with it: then it flies, vz losing JUMP_G a frame,
+; its height over the road (lift, 8.8) growing by vz - vr, till it lands.
+; High up (JUMP_HI units) it neither steers nor hits anything (traffic, ice
+; and oil pass under).  A flight of JUMP_PTS frames scores 100, of
+; JUMP_BIG 500 with BIG AIR.  All from the game's state (the same
+; everywhere).  The block: the car's, 410 units ahead of the camera.
+JUMP_G   = 115                  ; gravity, 256ths of a unit a frame a frame
+JUMP_HI  = 3
+JUMP_PTS = 10
+JUMP_BIG = 30
+jump:   clc                             ; the car's block: (pos + 410) / 1024
+        lda pos0
+        adc #<410
+        lda pos1
+        adc #>410
+        sta t2
+        lda pos2
+        adc #0
+        lsr
+        ror t2
+        lsr
+        ror t2
+        ldy t2
+        lda blk_gq,y                    ; mA: the grade * 2/3 (signed)
+        sta mA
+        ldx #0
+        cmp #$80
+        bcc :+
+        dex
+:       stx mA + 1
+        lda spdl                        ; mB: the speed, units a frame (8.8)
+        ldy spdh
+        jsr x25
+        lda t0
+        sta mB
+        lda t1
+        sta mB + 1
+        jsr mul16                       ; vr = mR + 1, mR + 2 (8.8, signed)
+        lda air
+        bne @fly
+        sec                             ; on the road: vz - G - vr > 0?
+        lda vz
+        sbc #JUMP_G
+        sta t0
+        lda vz + 1
+        sbc #0
+        sta t1
+        sec
+        lda t0
+        sbc mR + 1
+        sta t2
+        lda t1
+        sbc mR + 2
+        bmi @road
+        ora t2
+        beq @road
+        lda #1                          ; off: flying from here
+        sta air
+        bne @fly
+@road:  lda mR + 1                      ; with the road
+        sta vz
+        lda mR + 2
+        sta vz + 1
+        lda land_t
+        beq :+
+        dec land_t
+:       rts
+@fly:   sec                             ; vz -= G
+        lda vz
+        sbc #JUMP_G
+        sta vz
+        lda vz + 1
+        sbc #0
+        sta vz + 1
+        sec                             ; lift += vz - vr
+        lda vz
+        sbc mR + 1
+        sta t0
+        lda vz + 1
+        sbc mR + 2
+        sta t1
+        clc
+        lda lift
+        adc t0
+        sta lift
+        lda lift + 1
+        adc t1
+        sta lift + 1
+        bmi @land
+        lda air                         ; (frames in the air, to 255)
+        cmp #255
+        beq :+
+        inc air
+:       lda lift + 1                    ; high: no steering, nothing hit
+        cmp #JUMP_HI
+        bcc @r
+        lda slide
+        cmp #2
+        bcs :+
+        lda #2
+        sta slide
+:       lda hit_t
+        cmp #2
+        bcs @r
+        lda #2
+        sta hit_t
+@r:     rts
+@land:  lda #0
+        sta lift
+        sta lift + 1
+        lda air
+        ldx #0
+        stx air
+        cmp #JUMP_PTS
+        bcs :+
+        jmp @road
+:       ldx #8                          ; a bump
+        stx land_t
+        cmp #JUMP_BIG
+        bcs :+
+        lda #0                          ; 100
+        ldx #$01
+        jsr sc_add
+        jmp @road
+:       lda #0                          ; 500, BIG AIR
+        ldx #$05
+        jsr sc_add
+        lda state
+        cmp #ST_PLAY
+        beq :+
+        jmp @road
+:       lda #<msg_air
+        ldx #>msg_air
+        jsr message
+        jmp @road
+
+; car_sprite: its y (t0) up by the height (1.5 lines a unit, 72 at most),
+; a bump after landing; in the air the shadow (entry S_SHADOW, past the
+; table's first page: through gp) on the road under it.  Returns y in A.
+SHADO   = S_SHADOW * 8 - 256
+.assert SHADO >= 0 && SHADO < 248, error, "the shadow's entry"
+jump_y: lda spt
+        sta gp
+        ldx spt + 1
+        inx
+        stx gp + 1
+        ldy #SHADO + 7
+:       lda shadow_e - SHADO,y
+        sta (gp),y
+        dey
+        cpy #SHADO
+        bpl :-
+        lda scr_h                       ; at the car's tyres (y past 255
+        sec                             ; on PAL: its high bit too)
+        sbc #12
+        ldy #SHADO + VICX_S_YL
+        sta (gp),y
+        lda scr_h + 1
+        sbc #0
+        ora #VICX_S_ON
+        ldx lift + 1
+        cpx #2
+        bcs :+
+        lda #0                          ; (on the road: none)
+:       ldy #SHADO + VICX_S_YH
+        sta (gp),y
+        lda lift + 1
+        lsr
+        clc
+        adc lift + 1
+        bcs :+
+        cmp #72
+        bcc :++
+:       lda #72
+:       sta t1
+        lda t0
+        sec
+        sbc t1
+        sta t0
+        lda land_t
+        and #2
+        clc
+        adc t0
+        rts
 
 ; The keyboard's rows down in column A (0 bits), as 1 bits.  Uses X.
 .ifdef RACER_QUIT
@@ -7195,6 +7400,10 @@ msg_go:    SCR "    GO  GO  GO  "
 msg_cpb:   SCR " CHECKPOINT +nn "
 msg_over:  SCR "    TIME  UP    "
 msg_best:  SCR " NEW BEST SCORE "
+msg_air:   SCR "    BIG  AIR    "
+shadow_e:  .byte <128, (>128 & 3) | VICX_SW_64 | VICX_SH_8, 0, VICX_S_ON
+           .word P_SHADOW
+           .byte VICX_S_8BIT | VICX_S_DOUBLE, 0
 txt_score: SCR "   SCORE"
 lbl_spr:   .byte <312, (>312 & 3) | VICX_SW_64 | VICX_SH_8, 6, VICX_S_ON
            .word P_LBL
@@ -7408,6 +7617,10 @@ f_was:      .res 1              ; fire as last step
 n_was:      .res 1              ; N as last step
 s_was:      .res 1              ; RUN/STOP as last step
 sc_b:       .res 1              ; the score: the block last counted (pos1 & $FC)
+air:        .res 1              ; jumps: frames in the air (0: on the road)
+lift:       .res 2              ; the car's height over the road (8.8)
+vz:         .res 2              ; its rise a frame (8.8, signed)
+land_t:     .res 1              ; frames of the landing's bump
 sc_x:       .res 1
 qmode:      .res 1              ; 1: QUIT GAME? asks, the game frozen
 cp_n:       .res 1              ; checkpoints passed this game (to 8)
