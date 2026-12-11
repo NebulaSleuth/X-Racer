@@ -52,7 +52,8 @@
 ; TIME UP and back to the demo, which drives itself.  Joystick in port 2
 ; (fire or up: accelerate, down: brake), or the keys A and D (steer), W or
 ; space (accelerate) and S (brake).  P pauses (the picture stays) and
-; goes on.
+; goes on.  Test keys for the weather in a game: 1 none, 2 rain, 3 snow
+; (pressed again: light, medium, heavy in turn), 4 lightning (stage 4).
 ;
 ; Test builds (VICX_DEMO_DEFS; the exit code comes through VICE's
 ; -debugcart):
@@ -560,6 +561,7 @@ t_frz:  jmp t_frz
         jsr set_spt
         PCALL collide, 1
         PCALL sticks, 2
+        jsr wx_keys
         PCALL state_run, 3
         ldx dt
 :       stx t3
@@ -3748,6 +3750,31 @@ sticks:
         sta t2
         lda #0
         sta $DC02
+        sta wkeys                       ; the weather test keys 1-4:
+        lda t2                          ; 1 col 7 bit 0, 2 col 7 bit 3,
+        and #$01                        ; 3 col 1 bit 0, 4 col 1 bit 3
+        beq :+
+        lda #1
+        sta wkeys
+:       lda t2
+        and #$08
+        beq :+
+        lda wkeys
+        ora #2
+        sta wkeys
+:       lda t0
+        and #$01
+        beq :+
+        lda wkeys
+        ora #4
+        sta wkeys
+:       lda t0
+        and #$08
+        beq :+
+        lda wkeys
+        ora #8
+        sta wkeys
+:
 .ifndef RACER_PLAY
         lda t0
         and #$02
@@ -5551,6 +5578,8 @@ panel_vis:
 
 ; The stage's weather (wx_stage): its pattern in, the sprites spread out.
 weather_set:
+        lda #0                          ; (no test lightning held over)
+        sta lforce
         ldx stage                       ; the stage's chance of its weather
         lda wx_stage,x
         sta wkind
@@ -5567,6 +5596,9 @@ weather_set:
         bne :+
         lda #1
 :       sta wlevel
+; The pattern of wkind (1-2) and wlevel in, the sprites spread out.
+wx_load:
+        lda wlevel
         ldx wkind                       ; pattern (kind - 1) * 3 + level:
         clc                             ; WX + that * 2048
         adc wx_kind0 - 1,x
@@ -5601,6 +5633,49 @@ wx_pos: ldx #5
         bpl :-
         rts
 
+; Test keys in a game (for trying the weather): 1 none, 2 rain, 3 snow
+; (again: light, medium, heavy in turn), 4 lightning (the night stage).
+wx_keys:
+        lda wkeys                       ; just gone down
+        tax
+        eor wk_was
+        stx wk_was
+        and wk_was
+        beq wk_r
+        ldx state
+        cpx #ST_PLAY
+        bne wk_r
+        lsr
+        bcc :+
+        lda #0                          ; 1: none
+        sta wkind
+        rts
+:       lsr
+        bcc :+
+        lda #1                          ; 2: rain
+        bne wk_set
+:       lsr
+        bcc :+
+        lda #2                          ; 3: snow
+        bne wk_set
+:       lsr
+        bcc wk_r
+        lda #1                          ; 4: lightning
+        sta lforce
+wk_r:   rts
+wk_set: cmp wkind                       ; the same: its next level
+        bne :+
+        ldx wlevel
+        inx
+        cpx #3
+        bcc @lv
+        ldx #0
+        beq @lv
+:       sta wkind
+        ldx #0
+@lv:    stx wlevel
+        jmp wx_load
+
 ; Lightning in the night stage (stage 4): now and then (1 step in 80) its
 ; colours lit up (FLASH) for 2 steps, then back (PAL), not while a fade
 ; runs (descriptor 0, its source changed and run again).
@@ -5621,9 +5696,15 @@ lt_r:   rts
 @new:   lda stage
         cmp #3
         bne lt_r
-        jsr rand
+        lda lforce                      ; (the test key 4: one now)
+        beq :+
+        lda #0
+        sta lforce
+        beq @hit
+:       jsr rand
         cmp #3
         bcs lt_r
+@hit:
         lda #2
         sta lflash
         lda #<FLASH
@@ -6302,6 +6383,9 @@ wyh:        .res 6
 wcnt:       .res 1
 wlevel:     .res 1              ; 0 light, 1 medium, 2 heavy
 lflash:     .res 1              ; steps of lightning left
+lforce:     .res 1              ; the test key 4: lightning now
+wkeys:      .res 1              ; the test keys 1-4 down (bits 0-3)
+wk_was:     .res 1              ; and the last look
 haz_z:      .res 3              ; where the next hazard lies
 onmax:      .res 1              ; objects in use: OMENU behind the menu, else NOBJ
 panel_ok:   .res 1              ; the panel is in its slots
