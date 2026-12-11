@@ -127,6 +127,9 @@ WX_V    = FONT4_V               ; in a game: the falling weather's pattern
 BOLT_V  = $0DE00                ; lightning's bolt, 16x64 4-bit (after the HUD)
 P_BOLT  = BOLT_V / 32
 P_WX    = WX_V / 32
+LBL_V   = $0FE00                ; in a game: the SCORE label, 64x8 8-bit (the
+P_LBL   = LBL_V / 32            ; menu font's last 512 bytes; the weather's
+                                ; patterns end at $FE00)
 FONTX   = $1F0000               ; (XRAM) the font's copy, for the menu again
 PANEL_V = $1D000                ; the menu's panel: objects 13-15's slots
 P_PANEL = PANEL_V / 32
@@ -6331,7 +6334,23 @@ nos_new:
         lda pos1                        ; (the block driven from)
         and #$FC
         sta sc_b
-        jmp weather_set
+        jsr weather_set
+        ldx #0                          ; the SCORE label: 8 glyphs to LBL_V
+@lbl:   stx sc_x
+        txa
+        asl
+        asl
+        asl
+        sta tdst
+        lda #>LBL_V
+        sta tdst + 1
+        lda txt_score,x
+        jsr blit_g
+        ldx sc_x
+        inx
+        cpx #8
+        bne @lbl
+        rts
 
 ; A checkpoint in a game: the time it gives, CP_T0 s at the first, CP_DT
 ; less at each after, CP_MIN at least (the game gets harder); CHECKPOINT
@@ -6583,8 +6602,11 @@ sc_pass:
 sc_plo:  .byte $50, $00         ; a car 50, a truck 100
 sc_pmid: .byte $00, $01
 
-; The HUD's score: six digits after SC.
-sc_hud: ldx #2
+; The HUD's score: six digits, under the SCORE label.
+sc_hud: lda #$20
+        sta HUDTXT + 48
+        sta HUDTXT + 49
+        ldx #2
         ldy #0
 :       lda score,x
         lsr
@@ -6708,6 +6730,12 @@ nos_hud:
         lda state
         cmp #ST_DEMO
         beq @off
+        ldy #S_PANEL * 8 + 7            ; the SCORE label: entry 7 (the
+:       lda lbl_spr - S_PANEL * 8,y     ; panel's, off in a game; put back
+        sta (spt),y                     ; with the menu)
+        dey
+        cpy #S_PANEL * 8
+        bcs :-
         lda nos_t
         beq @txt
         lda frame_c
@@ -7052,7 +7080,7 @@ txt_time:  SCR "TIME "
 txt_stage: SCR "STAGE "
 txt_title: SCR "  RACER "
 txt_kmh:   SCR " KMH"
-txt_sc:    SCR "SC  "
+txt_sc:    SCR "    "                 ; (the score's label is its own sprite)
 pal_sl:     .byte <PAL, <(PAL + 960), <(PAL + 2 * 960), <(PAL + 3 * 960)
 pal_sm:     .byte >PAL, >(PAL + 960), >(PAL + 2 * 960), >(PAL + 3 * 960)
 pal_sh:     .byte ^PAL, ^(PAL + 960), ^(PAL + 2 * 960), ^(PAL + 3 * 960)
@@ -7156,6 +7184,10 @@ msg_go:    SCR "    GO  GO  GO  "
 msg_cpb:   SCR " CHECKPOINT +nn "
 msg_over:  SCR "    TIME  UP    "
 msg_best:  SCR " NEW BEST SCORE "
+txt_score: SCR "   SCORE"
+lbl_spr:   .byte <312, (>312 & 3) | VICX_SW_64 | VICX_SH_8, 6, VICX_S_ON
+           .word P_LBL
+           .byte VICX_S_8BIT, 0
 msg_nos:   SCR "     NITRO      "
 msg_quit:  SCR "QUIT GAME?  Y/N "
 txt_nos:   SCR "NOS"
