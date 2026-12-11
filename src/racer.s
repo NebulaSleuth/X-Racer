@@ -83,10 +83,10 @@ HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 2 * 8       ; demo.inc's "FPS nn", in text sprite 2
 .if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO)
-LD_IN        = $5100                ; (a test build is longer; it gets its
+LD_IN        = $5500                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
-LD_IN        = $5100                ; the loader's buffer, above this program
+LD_IN        = $5500                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
 .include "demo.inc"
@@ -3141,7 +3141,11 @@ physics:
         sta spdl
         bcs @steer
         dec spdh
-@steer: lda spdh                        ; steering: faster at speed,
+@steer: lda slide                       ; on ice or oil: no steering, the
+        beq :+                          ; car slides on as it went
+        dec slide
+        jmp @sadd
+:       lda spdh                        ; steering: faster at speed,
         beq @tz                         ; speed / 2 - speed / 16 + 1 a frame
         lsr
         sta t0
@@ -3359,6 +3363,16 @@ reset_run:
         bpl :-
         lda #0
         sta lastn
+        sta slide
+        lda pos0                        ; the first hazard 12288 ahead
+        sta haz_z
+        lda pos1
+        clc
+        adc #$30
+        sta haz_z + 1
+        lda pos2
+        adc #0
+        sta haz_z + 2
         ldx #NRIV - 1
 :       stx ob
         txa                             ; 3000 + 6144 i ahead
@@ -3883,6 +3897,7 @@ hit:    inc hits
 ; spare slot); then the sprite table, nearest first.
 objects:
         PCALL spawn, 13
+        jsr hz_spawn
         lda #0
         sta nvis
         sta nload
@@ -3924,9 +3939,10 @@ objects:
         lda zb + 1
         sbc #>ZNEAR
         bcs :+
-        cpx #NRIV                       ; passed
-        bcs @free
+        cpx #NRIV                       ; passed (ice or oil: under the car?)
         bcc @hidden
+        jsr hz_hit
+        jmp @free
 :       lda o_vis,x                     ; far and shown: every other step
         beq @proj                       ; (never two in a row without: where
         lda o_rr,x                      ; a crest hides the road, it would
@@ -4475,7 +4491,10 @@ project:
         lda o_rel0,x
         cmp #<ZHIT
         bcs @nogrp
-:       lda #G_CAR << 4
+:       lda o_kind,x                    ; (ice and oil: hit nothing)
+        cmp #OT_ICE
+        bcs @nogrp
+        lda #G_CAR << 4
         cpx #NRIV
         bcc :+
         lda #G_SCEN << 4
@@ -4684,6 +4703,146 @@ car_sprite:
 ; (From here on above $4000: racer.cfg keeps the VIC-II's idle byte,
 ; $3FFF, out of the program.)
 .segment "HICODE"
+
+; --- hazards ---------------------------------------------------------------------
+; Ice (the snow stage) or oil (the others) lying in a lane, one every
+; 6144-14080 units: while the next (haz_z) is less than ZSPAWN ahead, in a
+; free object.  All from the game's own state and random numbers, so the
+; same everywhere (for a game over the network, later).
+hz_spawn:
+        sec
+        lda haz_z
+        sbc pos0
+        lda haz_z + 1
+        sbc pos1
+        sta t0
+        lda haz_z + 2
+        sbc pos2
+        beq :+
+        bmi @behind
+        rts                             ; far
+@behind:
+        lda pos1                        ; (behind: from here on)
+        clc
+        adc #$20
+        sta haz_z + 1
+        lda pos2
+        adc #0
+        sta haz_z + 2
+        rts
+:       lda t0
+        cmp #>ZSPAWN
+        bcc :+
+        rts
+:       ldx #NRIV                       ; a free object
+:       lda o_act,x
+        beq @got
+        inx
+        cpx onmax
+        bne :-
+        jmp @next
+@got:   lda #1
+        sta o_act,x
+        lda #0
+        sta o_vis,x
+        sta o_flip,x
+        lda #$FF
+        sta o_size,x
+        lda #OT_OIL
+        ldy stage
+        cpy #2
+        bne :+
+        lda #OT_ICE
+:       sta o_kind,x
+        tay
+        lda ot_bank,y
+        sta o_bank,x
+        lda haz_z
+        sta o_z0,x
+        lda haz_z + 1
+        sta o_z1,x
+        lda haz_z + 2
+        sta o_z2,x
+        jsr rand                        ; -16 to 15 off a lane's middle
+        and #31
+        sec
+        sbc #16
+        sta t0
+        ldy #0
+        bcs :+                          ; (borrow: negative)
+        dey
+:       sty t1
+        jsr rand                        ; the lane: 0, 1 (twice as often), 2
+        and #3
+        cmp #3
+        bne :+
+        lda #1
+:       tay
+        clc
+        lda lane_lo,y
+        adc t0
+        sta o_latl,x
+        lda lane_hi,y
+        adc t1
+        sta o_lath,x
+@next:  jsr rand                        ; the next: 24-55 x 256 on
+        and #31
+        clc
+        adc #24
+        adc haz_z + 1
+        sta haz_z + 1
+        bcc :+
+        inc haz_z + 2
+:       rts
+
+; Hazard X passed under the car: within 110 across of the car, a slide
+; (no steering for a while, the car drifting one way; oil also takes a
+; quarter of the speed).  Keeps X.
+hz_hit: lda o_kind,x
+        cmp #OT_ICE
+        bcc @rts
+        sec                             ; |lat - plat| < 110
+        lda o_latl,x
+        sbc platl
+        sta t0
+        lda o_lath,x
+        sbc plath
+        bpl :+
+        eor #$FF                        ; (negative: its complement, near
+        sta t1                          ; enough for this)
+        lda t0
+        eor #$FF
+        sta t0
+        lda t1
+:       bne @rts
+        lda t0
+        cmp #110
+        bcs @rts
+        lda slide
+        bne @rts
+        lda #45
+        ldy o_kind,x
+        cpy #OT_ICE
+        beq :+
+        lda #30
+:       sta slide
+        jsr rand                        ; drifting left or right
+        and #1
+        tay
+        lda hz_drift,y
+        sta stv
+        lda o_kind,x
+        cmp #OT_OIL
+        bne @rts
+        lda spdh                        ; oil: a quarter of the speed off
+        lsr
+        lsr
+        sta t0
+        sec
+        lda spdh
+        sbc t0
+        sta spdh
+@rts:   rts
 
 ; --- the menu -------------------------------------------------------------------
 ; Behind the demo, on a framed panel: START, SONG n (1-9, build.py's
@@ -5636,6 +5795,7 @@ glyph:  lda #0
 
 quarter: .byte 0, 64, 128, 192
 lane_lo: .byte <-LANE, 0, <LANE, <370       ; (and the grass, for a test)
+hz_drift: .byte <-7, 7                      ; a slide's sideways speed
 lane_hi: .byte >-LANE, 0, >LANE, >370
 buf_exl: .byte >EXL0, >EXL1
 buf_exh: .byte >EXH0, >EXH1
@@ -5884,6 +6044,8 @@ spages:     .res 1              ; its length, 8 KB pages
 tspeed:     .res 1              ; $D031 for turbo on
 turbo:      .res 1              ; 1: on
 hfast:      .res 1              ; steps of quick text redrawing left
+slide:      .res 1              ; frames of a slide (ice, oil) left
+haz_z:      .res 3              ; where the next hazard lies
 onmax:      .res 1              ; objects in use: OMENU behind the menu, else NOBJ
 panel_ok:   .res 1              ; the panel is in its slots
 mdirty:     .res 1              ; the menu's lines to be drawn again

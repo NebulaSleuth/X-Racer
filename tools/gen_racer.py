@@ -786,6 +786,32 @@ def lamp(u, v):
     return 0
 
 
+def ice(u, v):
+    """A patch of ice lying on the road (seen from low: flat): pale blue,
+    white streaks, a darker blue edge."""
+    d = ((u - 0.5) / 0.5) ** 2 + ((v - 0.5) / 0.5) ** 2
+    if d > 1:
+        return 0
+    if d > 0.72:
+        return GLD
+    if (u * 6 + v * 1.5) % 1 < 0.18 and 0.15 < u < 0.85:
+        return WHT
+    return CHR if v < 0.45 else GLL
+
+
+def oil(u, v):
+    """An oil slick: black, a grey sheen, a blue glint."""
+    d = ((u - 0.5) / 0.5) ** 2 + ((v - 0.5) / 0.5) ** 2
+    d += 0.18 * math.sin(u * 19) * math.cos(v * 7)
+    if d > 1:
+        return 0
+    if 0.25 < v < 0.45 and 0.3 < u < 0.62:
+        return GREY
+    if 0.4 < v < 0.6 and 0.62 < u < 0.7:
+        return GLD
+    return O
+
+
 # name, bank (the default; cars use 8-10), height / width, scale, shape.
 # The demo fits a car in 0.42 r pixels and a roadside object in 0.62 r at
 # depth row r (build.py's csz and ssz); `scale' is the object's share of
@@ -801,6 +827,8 @@ OBJECTS = [
     ("rock", 12, 0.7, 0.60, rock),
     ("sign", 13, 0.95, 0.74, sign),
     ("lamp", 14, 2.2, 1.0, lamp),
+    ("ice", 7, 0.22, 1.0, ice),                   # hazards, lying on the road: these
+    ("oil", 7, 0.22, 0.85, oil),                  # two last (racer.s: OT_ICE on)
 ]
 
 
