@@ -6876,9 +6876,31 @@ net_quit:
 ; does not keep up with the Ultimate's turbo (in turbo the socket did not
 ; open: no status came back), so the CPU slows for it (net_slow, net_fast).
 net_poll:
+.ifdef RACER_NDBG
+        lda $D012                       ; (test: the raster at the start)
+        sta ndbg_s
+.endif
         jsr net_slow
         jsr net_poll2
         jsr net_fast
+        lda nread                       ; the reply, at full speed
+        beq :+
+        lda #0
+        sta nread
+        jsr on_read
+:
+.ifdef RACER_NDBG
+        lda $D012                       ; (test: lines at 1 MHz, the most;
+        sec                             ; polls that ended in the road)
+        sbc ndbg_s
+        cmp ndbg_m
+        bcc :+
+        sta ndbg_m
+:       lda inroad
+        beq :+
+        inc ndbg_o
+:       inc ndbg_n
+.endif
         lda nsgo                        ; START came: the race, at full speed
         beq :+
         lda #0
@@ -6924,8 +6946,8 @@ net_poll2:
         lda ns
         cmp #NS_READ
         bne @wr
-        jsr on_read
-        jmp :+
+        inc nread                       ; (handled after net_fast: at 1 MHz a
+        bne :+                          ; LOBBY took 100 lines, into the road)
 @wr:    ldx #15                         ; (a WRITE: its status kept, wst)
 @ws:    lda sbuf,x
         sta wst,x
@@ -10282,6 +10304,13 @@ mdirty:     .res 1              ; the menu's lines to be drawn again
 nedit:      .res 1              ; the name being typed (NAME)
 inroad:     .res 1              ; the road's IRQs running (irq_first-ie_last)
 njoy:       .res 1              ; the stick for the next INPUT (ticks)
+.ifdef RACER_NDBG
+ndbg_s:     .res 1              ; (test: net_poll's start line, most lines,
+ndbg_m:     .res 1              ; polls in the road, polls)
+ndbg_o:     .res 1
+ndbg_n:     .res 1
+.endif
+nread:      .res 1              ; a READ's reply in rbuf, to be handled
 nsgo:       .res 1              ; START came (on_start): cars nsa, this nsx
 nsa:        .res 1
 nsx:        .res 1
