@@ -33,7 +33,7 @@ a PNG of each picture to look at.
                       left half going straight, both halves turning left)
   racer_spin.bin      the player's car turned for its spin: frames 1-8
                       (22.5 degrees each), a left and a right 64x64 4-bit
-                      pattern each, from demos/art/racer_spin (racer_spin.py)
+                      pattern each, from src/art/racer_spin (racer_spin.py)
   racer_panel.bin     the menu's panel, 192x128 in the car's bank, the title
                       (RACER) drawn on it: six 64x64 4-bit patterns, the top
                       row left to right, then the bottom row (the menu's
@@ -1141,10 +1141,10 @@ def weather():
 
 
 def spin_frames(out):
-    """Write racer_spin.bin from the spin's pictures (demos/art/racer_spin,
+    """Write racer_spin.bin from the spin's pictures (src/art/racer_spin,
     racer_spin.py) and return each frame's double-width flag."""
     import racer_spin
-    art = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "demos", "art", "racer_spin")
+    art = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "art", "racer_spin")
     frames = racer_spin.frames_from_pictures(art)
     data = bytearray()
     for _, left, right in frames:
@@ -1162,7 +1162,7 @@ def pspin_frames():
     its box at size s: s / 112 of the 112-wide pictures); wider than a box
     (64): drawn at half width, shown at double."""
     import racer_spin
-    art = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "demos", "art", "racer_spin")
+    art = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "art", "racer_spin")
     out = []
     for u in range(1, racer_spin.STEPS // 2 + 1):
         path = os.path.join(art, f"view_{u}.png")

@@ -236,7 +236,7 @@ def frames():
 
 # ---------------------------------------------------------------- the frames
 
-# The spin's frames are drawn from pictures (demos/art/racer_spin/view_u.png,
+# The spin's frames are drawn from pictures (src/art/racer_spin/view_u.png,
 # made from the hand-drawn car by an image model, tools/racer_spin_nb.py,
 # with the solid above as the pose guide): on a magenta ground, at any
 # size.  Each is cut out, scaled to its width on screen (pixels), snapped

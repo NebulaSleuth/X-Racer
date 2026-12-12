@@ -10,7 +10,7 @@
   racer_spin_nb.py DIR [u ...]    ask for views u (1-8): DIR/gen_u.png
 
 Needs GEMINI_API_KEY.  The views picked (some take a second try) go to
-demos/art/racer_spin/view_u.png, made 768 pixels wide, 64 colours; gen_racer
+src/art/racer_spin/view_u.png, made 768 pixels wide, 64 colours; gen_racer
 turns them into the sprite frames.
 """
 

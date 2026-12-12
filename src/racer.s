@@ -28,7 +28,7 @@
 ; bytes through port 1 and asks for the next entry's line.  At 1 MHz that
 ; is about 90 cycles of every entry's 189 (three lines); a raster IRQ for
 ; every line could not be done at all (its entry, writes and exit take more
-; than a line's 63 cycles).  The frame budget is in demos/README.md.
+; than a line's 63 cycles).  The frame budget is in README.md.
 ;
 ; The main program computes the next set of entries (into the other buffer)
 ; from the track: segments with a curve, a slope and roadside objects, and
