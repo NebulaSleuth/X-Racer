@@ -6855,7 +6855,19 @@ net_quit:
 net_poll:
         jsr net_slow
         jsr net_poll2
-        jmp net_fast
+        jsr net_fast
+        lda nsgo                        ; START came: the race, at full speed
+        beq :+
+        lda #0
+        sta nsgo
+        lda nsa
+        ldx nsx
+        jsr mp_new
+        lda #NET_RACE
+        sta nst
+        lda #2                          ; (an INPUT at once)
+        sta nfs
+:       rts
 net_slow:
         lda tmode
         beq @r
@@ -7149,14 +7161,12 @@ on_start:
 :       pha
         lda rbuf + 10                   ; this machine's
         and #MAXCAR - 1
-        tax
+        sta nsx
         pla
-        jsr mp_new
-        lda #NET_RACE
-        sta nst
-        lda #2                          ; (an INPUT at once)
-        sta nfs
-        rts
+        sta nsa
+        lda #1                          ; (the race set up after net_fast:
+        sta nsgo                        ; at 1 MHz it took frames, the road
+        rts                             ; drawn half changed meanwhile)
 
 ; STEPS: the first (2), count, players (4), then 4 bytes a step: into the
 ; ring (by the step's low bits, tag), held: the first not in it.
@@ -10247,6 +10257,9 @@ onmax:      .res 1              ; objects in use: OMENU behind the menu, else NO
 panel_ok:   .res 1              ; the panel is in its slots
 mdirty:     .res 1              ; the menu's lines to be drawn again
 nedit:      .res 1              ; the name being typed (NAME)
+nsgo:       .res 1              ; START came (on_start): cars nsa, this nsx
+nsa:        .res 1
+nsx:        .res 1
 kprev:      .res 1              ; the key down last step (key_get)
 mtxt:       .res 80             ; the menu's lines
 mshown:     .res 80             ; as drawn on the panel
