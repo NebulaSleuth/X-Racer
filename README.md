@@ -28,7 +28,11 @@ accelerate and S brakes. Sixty seconds on the clock; each checkpoint
 (four a lap, one at the start of each stage) adds 35. On the grass the
 car slows down; a rival car hit halves the speed and pushes the car
 aside; a roadside object hit spins it. At 0, TIME UP, and it drives itself
-again. The course (`RACER_STAGES` in `src/build.py`) is 52 segments of a
+again. Nitro: tap fire twice, or press N; 3 charges a game and one more at
+each checkpoint. The weather (rain or snow, a wet road, oil and ice)
+changes the grip. OPTIONS on the menu sets MUSIC, TURBO, VOLUME and
+GHOST (off by default; on, the best game drives again as a ghost in the
+next game from its stage). The course (`RACER_STAGES` in `src/build.py`) is 52 segments of a
 curve, a slope (rounded off into a grade for each 1024-unit block) and
 a kind of roadside object, a lap of 262,144 units.
 
@@ -187,10 +191,12 @@ where the road reaches the top of the window, with many objects in
 view), so the readout says FPS 25 and now and then 24. The entry's
 height follows the CPU (`adapt`): two lines to start with, three as
 soon as a step overruns (at 1 MHz it settles there), and one line less
-after 16 steps in a row that ended within their first frame. With the
-Ultimate's turbo that should come down to one-line entries at 50 steps
-a second, but VICE has no turbo and the demo has not run on an
-Ultimate yet, so that is untested. On NTSC (263 lines of 65 cycles) it
+after 16 steps in a row that ended within their first frame. On an
+Ultimate the game turns the turbo on by itself when the Turbo Control
+setting is "U64 Turbo Registers" (`$D031`) or "TurboEnable Bit"
+(`$D030`), and the road comes down to one-line entries there (seen on
+the C64U); the steps a second in turbo have not been measured, and
+VICE has no turbo. On NTSC (263 lines of 65 cycles) it
 reads FPS 28 of 30. A build without the maths unit and X8 (`RACER_V1`)
 reads FPS 18: badlines take their cycles, and the road's IRQs move the
 VIC-II's Y scroll so that none falls inside the road (a badline holds
