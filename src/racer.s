@@ -6509,11 +6509,17 @@ mp_new: sta ncars
         sta f_was
         lda #99
         sta tsec
+        lda pos1                        ; (the grid's rows from here)
+        sta mk2
         ldx #0
 @c:     lda grid_l,x
         sta platl
         lda grid_h,x
         sta plath
+        clc
+        lda mk2
+        adc grid_z,x
+        sta pos1
         lda #0
         sta fin,x
         stx mk
@@ -7323,8 +7329,10 @@ mzp:     .byte posf, pos0, pos1, pos2, spdl, spdh, platl, plath, joy
 .assert * - mzp = CVZ, error, "mzp: CVZ bytes"
 .assert pos0 = posf + 1 && R_POS0 = 1, error, "a record's order"
 car_ofs: .byte 0, CVN, 2 * CVN, 3 * CVN
-grid_l:  .byte <-255, <-85, <85, <255   ; the start, side by side
-grid_h:  .byte >-255, >-85, >85, >255
+grid_l:  .byte <-100, <100, <-100, <100 ; the start, two by two: across,
+grid_h:  .byte >-100, >100, >-100, >100
+grid_z:  .byte 2, 2, 0, 0               ; and along (256s: the front row 512
+                                        ; on, clear of a bump)
 bot_l:   .byte <-LANE, 0, <LANE, 0      ; the bots' lanes
 bot_h:   .byte >-LANE, 0, >LANE, 0
 pbank:   .byte 7, 8, 9, 10              ; the cars' colours: teal, red, yellow, white
