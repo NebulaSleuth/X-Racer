@@ -6378,22 +6378,39 @@ id_set: ldx #7
         bmi @new
 @kept:  clc
         rts
-@new:   ldx #7
-        lda #0
-:       sta HELLO_TOK,x                 ; (the old token was the old name's)
+@new:   ldx #7                          ; the old name's token: RENAME it
+:       lda HELLO_TOK,x                 ; (its scores go with it), else
+        bne @ren                        ; REGISTER the new one
         dex
         bpl :-
-        jsr id_reg
+        lda #3 + 9
+        bne @ask
+@ren:   ldx #7
+:       lda nold,x
+        sta cbuf + 13,x
+        lda HELLO_TOK,x
+        sta cbuf + 21,x
+        dex
+        bpl :-
+        lda #3 + 25
+@ask:   jsr id_reg
         cmp #1
         beq @bad
         cmp #2
         beq @bad
         cmp #3
         bne :+
-        lda #NM_GUEST                   ; (no relay: a guest; asked next time
-        jsr nm_show                     ; the name is set)
+        lda cbuf                        ; no relay: a registered name stays
+        cmp #3 + 25                     ; until it can be renamed (typing on)
+        beq @off
+        lda #NM_GUEST                   ; (a guest's: a guest; asked next
+        jsr nm_show                     ; time the name is set)
 :       jsr id_save
         clc
+        rts
+@off:   lda #NM_NONET
+        jsr nm_show
+        sec
         rts
 @bad:   ldx #NM_TAKEN
         cmp #1
@@ -6412,26 +6429,27 @@ nm_show:
 ; REGISTER (the name) to the relay until its KEY comes (2 s at most): A 0
 ; the name is this machine's (the token in hello), 1 taken, 2 bad, 3 no
 ; relay.  Waits; the menu still.
-id_reg: lda #'N'                        ; REGISTER: N, the name
-        sta cbuf + 4
-        ldx #7
+id_reg: sta cbuf                        ; A: 3 + the message's length
+        lda #'N'                        ; REGISTER: N, the name (a rename:
+        sta cbuf + 4                    ; then the old name and its token,
+        ldx #7                          ; cbuf + 13 on, the caller's)
 :       lda HELLO_NAME,x
         sta cbuf + 5,x
         dex
         bpl :-
-        lda #12
-        sta cbuf
         lda #'K'
         jsr relay_ask
         bcs @none
-        ldx #7                          ; KEY: status, token
+        lda rbuf + 3                    ; KEY: status, token (kept: the
+        bne @st                         ; name's, only when it is ours)
+        ldx #7
 :       lda rbuf + 4,x
         sta HELLO_TOK,x
         dex
         bpl :-
-        lda rbuf + 3
-        beq @r
-        cmp #1
+        lda #0
+        rts
+@st:    cmp #1
         beq @r
         lda #2
 @r:     rts
@@ -6527,7 +6545,8 @@ c_idc:  .byte 2, 1, $03                 ; close
 NM_TAKEN = 0
 NM_BAD   = 8
 NM_GUEST = 16
-nmsg_s: SCR "TAKEN   BAD NAMEGUEST   "
+NM_NONET = 24
+nmsg_s: SCR "TAKEN   BAD NAMEGUEST   NO RELAY"
 
 ; The key down now (the first in the matrix that is one of these): A-Z,
 ; 0-9, - as ASCII, 1 DEL, 2 RETURN; 0 none.  Uses A, X, Y, t2, t3.
