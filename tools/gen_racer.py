@@ -1111,6 +1111,46 @@ def spin_frames(out):
     return [int(d) for d, _, _ in frames]
 
 
+def pspin_frames():
+    """The player's car turned (the spin's views 1-8, from its pictures) at
+    each of the eight sizes, for the other cars in a race: (w, h, bw, bh,
+    pattern bytes, double) each, views in order.  A view is as wide as the
+    spin's frame at that size (the car 112 wide straight on at size 64...
+    its box at size s: s / 112 of the 112-wide pictures); wider than a box
+    (64): drawn at half width, shown at double."""
+    import racer_spin
+    art = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "demos", "art", "racer_spin")
+    out = []
+    for u in range(1, racer_spin.STEPS // 2 + 1):
+        path = os.path.join(art, f"view_{u}.png")
+        for sz in SIZES:
+            f = sz / 112
+            width = max(2, round(racer_spin.WIDTHS[u] * f))
+            ol = sz >= OUTLINE_FROM
+            half = width + (2 if ol else 0) > 64
+            img = racer_spin.from_picture(path, width, half, max(1, round(racer_spin.MAXH * f)))
+            h, w = img.shape
+            bw, bh = box(min(64, w + (2 if ol else 0))), box(min(64, h + (1 if ol else 0)))
+            px = [0] * (bw * bh)
+            x0, y0 = max(0, (bw - w) // 2), bh - h
+            for y in range(h):
+                for x in range(min(w, bw)):
+                    px[(y0 + y) * bw + x0 + x] = int(img[y, x])
+            if ol:
+                src = list(px)
+                for y in range(bh):
+                    for x in range(bw):
+                        if src[y * bw + x]:
+                            continue
+                        for (dx, dy) in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                            xx, yy = x + dx, y + dy
+                            if 0 <= xx < bw and 0 <= yy < bh and src[yy * bw + xx]:
+                                px[y * bw + x] = 1
+                                break
+            out.append((w, h, bw, bh, pack4(px, 0), half))
+    return out
+
+
 # ---------------------------------------------------------------- output
 
 def bank_rgb(pal, bank, idx):
@@ -1193,8 +1233,22 @@ def main():
             obj += data
         for (w, h, bw, bh, data) in frames:
             sheet.append((bank, bw, bh, [c for v in data for c in (v >> 4, v & 15)]))
+    # the player's car turned, for the other cars' spins: its own tables
+    # (build.py puts them under the KERNAL: sp_xl ... sp_dbl), kind OT_PSPIN
+    # + view - 1, entry (view - 1) * 8 + size
+    inc.append(f"OT_PSPIN = {len(OBJECTS)}             ; (the views of a spin, 1-8: OT_PSPIN to + 7)")
+    sp = [[] for _ in range(9)]
+    for (w, h, bw, bh, data, half) in pspin_frames():
+        o = len(obj)
+        for i, v in enumerate((o & 255, (o >> 8) & 255, o >> 16,
+                               {8: 0, 16: 1, 32: 2, 64: 3}[bw] << 2 | {8: 0, 16: 1, 32: 2, 64: 3}[bh] << 4,
+                               bw, bh, (bw * bh // 2) & 255, (bw * bh // 2) >> 8, 1 if half else 0)):
+            sp[i].append(v)
+        obj += data
+        sheet.append((7, bw, bh, [c for v in data for c in (v >> 4, v & 15)]))
+    open(os.path.join(out, "racer_ospin.bin"), "wb").write(bytes(v for t in sp for v in t))
     open(os.path.join(out, "racer_obj.bin"), "wb").write(obj)
-    inc.append("ot_bank: .byte " + ", ".join(str(o[1]) for o in OBJECTS))
+    inc.append("ot_bank: .byte " + ", ".join(str(o[1]) for o in OBJECTS) + ", 7" * 8)
     inc.append("; per type and size (type * NSIZES + size): offset in OBJ, box code, box w, h, bytes")
     inc.append("os_xl:   .byte " + ", ".join(f"${o & 255:02X}" for o in offs))
     inc.append("os_xm:   .byte " + ", ".join(f"${(o >> 8) & 255:02X}" for o in offs))
@@ -1214,7 +1268,7 @@ def main():
     # a sheet of every size, a row an object, to look at
     n = len(SIZES)
     sw = max(sum(b[1] + 4 for b in sheet[i:i + n]) for i in range(0, len(sheet), n))
-    img = [[0] * sw for _ in range(68 * len(OBJECTS))]
+    img = [[0] * sw for _ in range(68 * ((len(sheet) + n - 1) // n))]
     for i, (bank, bw, bh, px) in enumerate(sheet):
         if i % n == 0:
             x = 0

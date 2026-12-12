@@ -255,29 +255,42 @@ def bank_rgb():
     return gen_racer.car_bank(gen_racer.CAR_BODY[7])      # indices 1-15
 
 
-def from_picture(path, width, half):
-    """Bank indices, (h, w) with w = width (or width / 2 with `half'): each
-    of the picture's pixels snapped to the bank's colours first, then each
-    cell takes its most common colour (BOOST weighting), with no blending,
-    where most of the cell is car."""
-    from PIL import Image
-    im = np.asarray(Image.open(path).convert("RGB")).astype(float)
-    r, g, b = im[..., 0], im[..., 1], im[..., 2]
-    car = ~((r > 140) & (b > 140) & (g < 120) & (r - g > 70) & (b - g > 70))
-    ys, xs = np.nonzero(car)
-    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
-    im, car = im[y0:y1, x0:x1], car[y0:y1, x0:x1]
+_LOADED = {}
+
+
+def _load(path):
+    """A picture cut out and snapped to the bank's colours: (car mask, the
+    bank index of each pixel), once a picture."""
+    if path not in _LOADED:
+        from PIL import Image
+        im = np.asarray(Image.open(path).convert("RGB")).astype(float)
+        r, g, b = im[..., 0], im[..., 1], im[..., 2]
+        car = ~((r > 140) & (b > 140) & (g < 120) & (r - g > 70) & (b - g > 70))
+        ys, xs = np.nonzero(car)
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        im, car = im[y0:y1, x0:x1], car[y0:y1, x0:x1]
+        H, W = car.shape
+        pal = np.array(bank_rgb(), float)
+        wgt = np.array([2.0, 4.0, 3.0])
+        idx = np.empty((H, W), int)
+        for y in range(H):                      # (row by row: memory)
+            d = (((im[y, :, None, :] - pal[None, :, :]) ** 2) * wgt).sum(-1)
+            idx[y] = d.argmin(-1) + 1
+        _LOADED[path] = (car, idx)
+    return _LOADED[path]
+
+
+def from_picture(path, width, half, maxh=MAXH):
+    """Bank indices, (h, w) with w = width (or width / 2 with `half'), at
+    most `maxh' rows: each of the picture's pixels snapped to the bank's
+    colours first, then each cell takes its most common colour (BOOST
+    weighting), with no blending, where most of the cell is car."""
+    car, idx = _load(path)
     H, W = car.shape
-    h = round(width * H / W)
-    if h > MAXH:
-        width, h = round(width * MAXH / h), MAXH
-    w = (width + 1) // 2 if half else width
-    pal = np.array(bank_rgb(), float)
-    wgt = np.array([2.0, 4.0, 3.0])
-    idx = np.empty((H, W), int)
-    for y in range(H):                          # (row by row: memory)
-        d = (((im[y, :, None, :] - pal[None, :, :]) ** 2) * wgt).sum(-1)
-        idx[y] = d.argmin(-1) + 1
+    h = max(1, round(width * H / W))
+    if h > maxh:
+        width, h = max(1, round(width * maxh / h)), maxh
+    w = max(1, (width + 1) // 2 if half else width)
     boost = np.ones(16)
     for k, v in BOOST.items():
         boost[k] = v

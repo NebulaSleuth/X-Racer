@@ -65,6 +65,7 @@
 ;   RACER_MP=n      with RACER_PLAY: a race of n cars (2-4), the rest bots
 ;   RACER_LAPS=n    a race's laps (2); RACER_SUM=t: the cars' checksum at tick t
 ;                   is the exit code (-debugcart)
+;   RACER_PSPIN=n   a race's other cars drawn at spin count n (their views)
 ;   RACER_NET       MULTIPLAYER by a script; RACER_NETP: and the autopilot drives
 ;   RACER_DET       with RACER_PLAY: no autopilot steering (the same sticks
 ;                   each tick: PAL and NTSC, a game and its ghost, must agree)
@@ -4343,10 +4344,12 @@ project:
         cmp hid_lo
         bcs @out
 :       tay                             ; its size: too small to see?
-        lda o_kind,x                    ; (vehicles: their own scale)
-        cmp #OT_PCAR + 1
-        bcs :+
-        lda csz,y
+        lda o_kind,x                    ; (vehicles: their own scale; a
+        cmp #OT_PCAR + 1                ; spin's views too)
+        bcc @veh
+        cmp #OT_PSPIN
+        bcc :+
+@veh:   lda csz,y
         jmp @sz
 :       lda ssz,y
 @sz:    cmp #$FF
@@ -4479,33 +4482,47 @@ project:
         sta t1
         lda t0
         cmp o_size,x
+        bne @new
+        lda o_kind,x                    ; (a spin: the view, a new kind)
+        cmp o_lk,x
         beq @same
-        lda nload                       ; a new size, if this step can copy
+@new:   lda nload                       ; a new size, if this step can copy
         cmp #MAXLOAD
         bcs @old
         inc nload
         lda t0
         sta o_size,x
+        lda o_kind,x
+        sta o_lk,x
+        jsr ent_get
         PCALL load_pat, 14
         jmp @same
-@old:   lda o_size,x                    ; not this step: the old size
+@old:   lda o_size,x                    ; not this step: the old picture
         cmp #$FF
         bne :+
         jmp @out
 :       sta t0
-        lda o_kind,x
+        lda o_lk,x
         asl
         asl
         asl
         ora t0
         sta t1
-@same:  ldy t1
-        lda os_code,y
+@same:  jsr ent_get
+        lda e_code
         sta o_code,x
-        ; x = centre - box / 2, y = bottom - box
-        lda os_w,y
+        lda o_bank,x                    ; (a long view: double width)
+        and #<~VICX_S_DOUBLE
+        ldy e_dbl
+        beq :+
+        ora #VICX_S_DOUBLE
+:       sta o_bank,x
+        ; x = centre - box / 2 (doubled: - box), y = bottom - box
+        lda e_w
+        ldy e_dbl
+        bne :+
         lsr
-        sta t0
+:       sta t0
         sec
         lda cxl
         sbc t0
@@ -4515,7 +4532,7 @@ project:
         sta o_xh,x
         sec
         lda o_yb
-        sbc os_h,y
+        sbc e_h
         sta o_yl,x
         lda o_yb + 1
         sbc #0
@@ -4544,6 +4561,58 @@ project:
 @nogrp: clc
         rts
 
+.pushseg
+.segment "MPCODE"                       ; (copied to $9000 at the start)
+; Picture t1 (kind * 8 + size)'s entry into e_xl-e_dbl: from the object
+; tables, or a spin's view's (OT_PSPIN on: sp_*, under the KERNAL, by
+; (view - 1) * 8 + size).  Uses A, Y; keeps X.
+ent_get:
+        lda t1
+        cmp #OT_PSPIN * 8
+        bcs @sp
+        tay
+        lda os_xl,y
+        sta e_xl
+        lda os_xm,y
+        sta e_xm
+        lda os_xh,y
+        sta e_xh
+        lda os_code,y
+        sta e_code
+        lda os_w,y
+        sta e_w
+        lda os_h,y
+        sta e_h
+        lda os_ll,y
+        sta e_ll
+        lda os_lh,y
+        sta e_lh
+        lda #0
+        sta e_dbl
+        rts
+@sp:    sbc #OT_PSPIN * 8
+        tay
+        lda sp_xl,y
+        sta e_xl
+        lda sp_xm,y
+        sta e_xm
+        lda sp_xh,y
+        sta e_xh
+        lda sp_code,y
+        sta e_code
+        lda sp_w,y
+        sta e_w
+        lda sp_h,y
+        sta e_h
+        lda sp_ll,y
+        sta e_ll
+        lda sp_lh,y
+        sta e_lh
+        lda sp_dbl,y
+        sta e_dbl
+        rts
+.popseg
+
 ; Copy object X's pattern t1 (kind * 8 + size) from XRAM into its spare
 ; slot, and show that slot.  Keeps X.
 load_pat:
@@ -4567,15 +4636,14 @@ load_pat:
         sta o_pl,x
         DMA_WAIT
         VICX_P0_SET VICX_DMADESC + 3 * 32 + VICX_D_SRC, VICX_STEP_1
-        ldy t1                          ; from OBJ + the pattern's offset
-        clc
-        lda os_xl,y
+        clc                             ; from OBJ + the pattern's offset
+        lda e_xl                        ; (ent_get)
         adc #<OBJ
         sta VICX_P0_DATA
-        lda os_xm,y
+        lda e_xm
         adc #>OBJ
         sta VICX_P0_DATA
-        lda os_xh,y
+        lda e_xh
         adc #^OBJ
         sta VICX_P0_DATA
         lda #0
@@ -4590,9 +4658,9 @@ load_pat:
         sta VICX_P0_DATA
         lda #0
         sta VICX_P0_DATA
-        lda os_ll,y                     ; the pattern's bytes
+        lda e_ll                        ; the pattern's bytes
         sta VICX_P0_DATA
-        lda os_lh,y
+        lda e_lh
         sta VICX_P0_DATA
         lda #3
         jmp dma_go
@@ -5355,6 +5423,8 @@ R_SPDH  = 5
 R_PLATL = 6
 R_PLATH = 7
 R_HIT   = CVZ + hit_t - car_v
+R_CRASH = CVZ + crash - car_v
+R_SPIN  = CVZ + spin_dir - car_v
 
 ; A tick: the car's physics, or in a race every car's.
 tick_one:
@@ -6042,8 +6112,9 @@ mp_draw:
         sta mslot
         ldx #0
 @q:     cpx lcar
-        beq @n
-        stx mk
+        bne :+
+        jmp @n
+:       stx mk
         ldy car_ofs,x
         lda pbank,x
         ldx mslot
@@ -6064,17 +6135,47 @@ mp_draw:
         sta o_lath,x
         lda #1
         sta o_act,x
-        lda #OT_PCAR
-        sta o_kind,x
         lda #0
         sta o_flip,x
         sta o_zf,x
+        lda cars + R_SPIN,y             ; its view: in a spin the car turned
+        sta mk2                         ; (as car_sprite: spin_k by the
+        lda cars + R_CRASH,y            ; crash's count, the other way
+.ifdef RACER_PSPIN
+        lda #RACER_PSPIN                ; (test: the others at this count)
+.endif
+        beq @st                         ; 16 - k; 9-15 are 7-1 mirrored)
+        tay
+        lda spin_k,y
+        ldy mk2
+        beq :+
+        eor #$FF
+        clc
+        adc #17
+        and #15
+:       tay
+        beq @st
+        cpy #9
+        bcc :+
+        eor #$FF
+        clc
+        adc #17
+        tay
+        lda #VICX_S_FLIPX
+        sta o_flip,x
+:       tya
+        clc
+        adc #OT_PSPIN - 1
+        bne @k
+@st:    lda #OT_PCAR
+@k:     sta o_kind,x
         dec mslot
         ldx mk
 @n:     inx
         cpx ncars
-        bne @q
-        rts
+        beq :+
+        jmp @q
+:       rts
 
 ; A race of A cars (2-4), this machine's car X, the dice from seed: every
 ; car on the line side by side, the last objects theirs.
@@ -9759,6 +9860,16 @@ o_spdl:     .res NOBJ
 o_spdh:     .res NOBJ
 o_size:     .res NOBJ
 o_buf:      .res NOBJ
+o_lk:       .res NOBJ           ; the kind its picture is (o_size: the size)
+e_xl:       .res 1              ; ent_get: a picture's entry
+e_xm:       .res 1
+e_xh:       .res 1
+e_code:     .res 1
+e_w:        .res 1
+e_h:        .res 1
+e_ll:       .res 1
+e_lh:       .res 1
+e_dbl:      .res 1
 o_rel0:     .res NOBJ
 o_rel1:     .res NOBJ
 o_xl:       .res NOBJ
