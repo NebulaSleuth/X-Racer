@@ -6017,24 +6017,7 @@ mp_finish:
         cpx lcar
         bne @n
         stx mk
-        lda finc                        ; FINISHED nTH (first: YOU WIN)
-        cmp #1
-        beq @win
-        ldy #15
-:       lda msg_fin,y
-        sta msg_buf,y
-        dey
-        bpl :-
-        bmi @ord
-@win:   ldy #15
-:       lda msg_win,y
-        sta msg_buf,y
-        dey
-        bpl :-
-@ord:   jsr mp_ord
-        lda #<msg_buf
-        ldx #>msg_buf
-        jsr message
+        jsr mp_ord                      ; nTH +n PTS (first: YOU WIN)
         ldx mk
 @n:     inx
         cpx ncars
@@ -6058,39 +6041,67 @@ mp_finish:
         sta state
         lda #0
         sta state_t
+        ldx lcar                        ; not over the line: the place it
+        lda fin,x                       ; ended in, and its points
+        bne @r
+        jmp mp_ord
 @r:     rts
 
-; This machine's place (1-ncars, A) and its ordinal into msg_buf + 11.
+; This machine's place and the points it gets (send_result's) as the
+; message: "  2ND   +6 PTS  ", first "YOU WIN +10 PTS ".
 mp_ord: jsr mp_place
         tax
+        ldy #15
+        cpx #1
+        bne @pl
+:       lda msg_win,y                   ; YOU WIN +10 PTS
+        sta msg_buf,y
+        dey
+        bpl :-
+        bmi @m
+@pl:    lda msg_fin,y                   ; nTH +n PTS
+        sta msg_buf,y
+        dey
+        bpl @pl
+        txa
         ora #$30
-        sta msg_buf + 11
+        sta msg_buf + 2
         lda ord_a - 1,x
-        sta msg_buf + 12
+        sta msg_buf + 3
         lda ord_b - 1,x
-        sta msg_buf + 13
-        rts
+        sta msg_buf + 4
+        lda pts_b - 1,x
+        sta msg_buf + 8
+        lda pts_c - 1,x
+        sta msg_buf + 9
+@m:     lda #<msg_buf
+        ldx #>msg_buf
+        jmp message
+pts_b:  SCR "1+++"                      ; +10 +6 +4 +3 (res_pts)
+pts_c:  SCR "0643"
 
 ; This machine's place, 1-ncars: 1 + the cars over the line before it, or
-; (still racing) also those further on.
+; (still racing) also those further on.  mp_plx: car A's.
 mp_place:
+        lda lcar
+mp_plx: sta pcar
         lda #1
         sta mpl
-        ldx lcar
+        ldx pcar
         lda car_ofs,x
         sta mlo
         ldx #0
-@q:     cpx lcar
+@q:     cpx pcar
         beq @n
         lda fin,x
         beq @race
-        ldy lcar                        ; it is over the line: ahead unless
+        ldy pcar                        ; it is over the line: ahead unless
         lda fin,y                       ; I was first
         beq @ahead
         cmp fin,x
         bcs @ahead
         bcc @n
-@race:  ldy lcar
+@race:  ldy pcar
         lda fin,y
         bne @n
         ldy car_ofs,x                   ; both racing: further on?
@@ -6763,15 +6774,7 @@ hs_draw:
         beq :+
         lda #99
 :       jsr hs_2
-        lda t2
-        clc
-        adc #13
-        tax
-        lda hrow + 10                   ; the wins
-        ldy hrow + 11
-        beq :+
-        lda #99
-:       jsr hs_2
+        jsr hs_pts                      ; the points
         ldx t2
         ldy #0                          ; the name; this machine's: >
         sty t0
@@ -6815,7 +6818,63 @@ hs_2:   cmp #100
         pla
         sta mlob + 1,x
         rts
-hs_hdr: SCR "   NAME      WIN"
+; The points (hrow + 12, at most 9999 shown) as four digits at mlob + t2 +
+; 12, leading 0s spaces.
+hs_pts: lda hrow + 12
+        sta t0
+        lda hrow + 13
+        sta t1
+        cmp #>10000
+        bcc :+
+        bne @big
+        lda t0
+        cmp #<10000
+        bcc :+
+@big:   lda #<9999
+        sta t0
+        lda #>9999
+        sta t1
+:       lda t2
+        clc
+        adc #12
+        tax
+        ldy #0                          ; (a digit seen: 0s shown)
+        sty hs_z
+@dg:    lda #$30
+        sta mlob,x
+@sub:   lda t0
+        sec
+        sbc hs_dlo,y
+        pha
+        lda t1
+        sbc hs_dhi,y
+        bcc @put
+        sta t1
+        pla
+        sta t0
+        inc mlob,x
+        bne @sub
+@put:   pla
+        lda mlob,x
+        cmp #$30
+        bne :+
+        lda hs_z
+        bne @nx
+        cpy #3
+        beq @nx
+        lda #$20
+        sta mlob,x
+        bne @nx2
+:       sta hs_z
+@nx:
+@nx2:   inx
+        iny
+        cpy #4
+        bne @dg
+        rts
+hs_dlo: .byte <1000, <100, <10, <1
+hs_dhi: .byte >1000, >100, >10, >1
+hs_hdr: SCR "   NAME      PTS"
 hs_say: SCR "  NO RACES YET  "
         SCR "    NO RELAY    "
 .popseg
@@ -7593,7 +7652,9 @@ send_input:
         lda #3 + 8
         jmp send_cbuf
 
-; RESULT: the step it ended at (2), the winner's slot, the places (4), 0s (4)
+; RESULT: the step it ended at (2), the winner's slot, the points (4: by
+; place, those still racing placed by distance, the HUD's POS) and the
+; podiums (4: 1 for the first three).
 send_result:
         lda #'F'
         sta cbuf + 4
@@ -7606,17 +7667,29 @@ send_result:
         ldx #MAXCAR - 1
 @p:     lda #0
         sta cbuf + 12,x
+        sta cbuf + 8,x
         cpx ncars
-        bcs :+
+        bcs @nx
         lda fin,x
-:       sta cbuf + 8,x
         cmp #1
         bne :+
         stx cbuf + 7
-:       dex
+:       stx rsx
+        txa
+        jsr mp_plx
+        ldx rsx
+        tay
+        lda res_pts - 1,y
+        sta cbuf + 8,x
+        cpy #4
+        bcs @nx
+        lda #1
+        sta cbuf + 12,x
+@nx:    dex
         bpl @p
         lda #3 + 12
         jmp send_cbuf
+res_pts: .byte 10, 6, 4, 3
 
 send_cbuf:                              ; WRITE_SOCKET of cbuf + 4 on; A: the command's length
         sta cbuf
@@ -8070,8 +8143,8 @@ m_desync:  SCR "     DESYNC     "
 ord_a:   SCR "SNRT"                     ; 1ST 2ND 3RD 4TH
 ord_b:   SCR "TDDH"
 msg_lap:   SCR "      LAP n     "
-msg_fin:   SCR "  FINISHED 1ST  "
-msg_win:   SCR "   YOU WIN 1ST  "
+msg_fin:   SCR "  2ND   +6 PTS  "
+msg_win:   SCR "YOU WIN +10 PTS "
 txt_lap:   SCR "LAP  "
 txt_pos:   SCR "POS   "
 txt_time0:  SCR "TIME "
@@ -11031,6 +11104,9 @@ mk3:        .res 1
 wst:        .res 16             ; the last WRITE's
 mslot:      .res 1
 mpl:        .res 1
+pcar:       .res 1              ; mp_place's car
+rsx:        .res 1              ; (send_result's)
+hs_z:       .res 1              ; (hs_pts': a digit seen)
 mlo:        .res 1
 mbp:        .res 1
 mbq:        .res 1
