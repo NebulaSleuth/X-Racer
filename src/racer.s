@@ -5347,6 +5347,7 @@ ghost_upd:
 ; finish (mp_finish).  Laps: RACE_LAPS, the first over the line wins.
 ; Dry: the weather's dice are per checkpoint in a game; not in a race yet.
 JOY_NOS = $20                   ; (the stick byte's bit 5: N, nitro)
+MP_BOT  = $40                   ; (bit 6: the bot drives this car)
 R_POS0  = 1                     ; a record's bytes (mzp's order, then car_v)
 R_POS1  = 2
 R_POS2  = 3
@@ -5368,8 +5369,15 @@ mp_tick:
         lda mtk
         eor #1
         sta mtk
-        beq @play
+        beq :+
         jsr net_row
+:       ldx #0                          ; (a stick of $40: the bot drives it,
+:       lda mbt,x                       ; as for a car with no player)
+        beq :+
+        jsr mp_bot
+:       inx
+        cpx ncars
+        bne :--
         jmp @play
 @loc:   lda joy                         ; this machine's stick (its car is in
         sta ljoy                        ; the variables between ticks)
@@ -5440,7 +5448,8 @@ mp_input:
         lda ljoy
         sta minp,x
         rts
-@bot:   ldy car_ofs,x
+@bot:
+mp_bot: ldy car_ofs,x
         sec                             ; across - its lane
         lda cars + R_PLATL,y
         sbc bot_l,x
@@ -6793,6 +6802,8 @@ net_row:
         bne :+
         lda #0
 :       sta minp,x
+        and #MP_BOT
+        sta mbt,x
         iny
         inx
         cpx #MAXCAR
@@ -9813,6 +9824,7 @@ mcur:       .res 1              ; the car in play (mp_tick)
 ljoy:       .res 1              ; this machine's stick, this step
 minp:       .res MAXCAR         ; each car's stick this tick
 fin:        .res MAXCAR         ; its place at the line (0: racing)
+mbt:        .res MAXCAR         ; a network race: its stick asked for the bot
 cbank:      .res 1              ; this machine's car's colours (7 alone)
 mk:         .res 1              ; (the race's code's)
 msw:        .res 1              ; (swap_in, swap_out)
