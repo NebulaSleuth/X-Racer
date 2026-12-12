@@ -6285,6 +6285,13 @@ id_load:
         sta HELLO_TOK,x
         dex
         bpl :-
+        lda mk2                         ; (found in the home folder only: to
+        cmp #3                          ; a drive's root now)
+        bne @cl
+        lda #<c_idc
+        ldy #>c_idc
+        jsr id_cmd
+        jmp id_save
 @cl:    lda #<c_idc
         ldy #>c_idc
         ; falls into id_cmd
@@ -6294,9 +6301,11 @@ id_cmd: tax
         bcs :+
         jmp uci_ok
 :       rts
-; VICX.ID opened (A: $01 to read, $0A to write anew): in the home folder,
-; else /SD, else /Usb0 (the home folder is a setting, often empty: the
-; root then, where no file can be).  Carry set: none opened.
+; VICX.ID opened (A: $01 to read, $0A to write anew): at the root of /SD,
+; else /Usb0, else /Usb1, else in the home folder: one place a machine
+; whatever its settings (every VIC-X game the same order; the home folder,
+; a setting, last: an older file found there moves to a root when saved).
+; Carry set: none opened.
 id_open:
         lda #$01
 id_opn: sta c_ido + 3
@@ -6313,13 +6322,14 @@ id_opn: sta c_ido + 3
         bcc @r
 @next:  inc mk2
         lda mk2
-        cmp #3
+        cmp #4
         bcc @dir
 @r:     rts
-id_dl:  .byte <c_idh, <c_sd, <c_usb
-id_dh:  .byte >c_idh, >c_sd, >c_usb
+id_dl:  .byte <c_sd, <c_usb, <c_usb1, <c_idh
+id_dh:  .byte >c_sd, >c_usb, >c_usb1, >c_idh
 c_sd:   .byte 5, 1, $11, "/SD"          ; DOS: change to /SD
 c_usb:  .byte 7, 1, $11, "/Usb0"
+c_usb1: .byte 7, 1, $11, "/Usb1"
 
 ; The name typed (RETURN): unchanged, kept; else the relay asked for it
 ; (REGISTER), its token kept (taken or bad: carry set, the answer shown,
