@@ -6717,12 +6717,13 @@ hs_draw:
         cmp #$FF
         bne @rows
         ldy #16
-:       ldx #15
+:       ldx #0
 :       lda hs_say,y
         sta mlob + 32,x
         iny
-        dex
-        bpl :-
+        inx
+        cpx #16
+        bne :-
         rts
 @rows:  lda #0
         sta hs_l
@@ -6757,22 +6758,20 @@ hs_draw:
         asl
         sta t2
         tax
-        lda hrow + 1                    ; the rank (at most 99 shown)
+        lda hrow                        ; the rank (at most 99 shown)
+        ldy hrow + 1
         beq :+
         lda #99
-        .byte $2C
-:       lda hrow
-        jsr hs_2
+:       jsr hs_2
         lda t2
         clc
         adc #13
         tax
-        lda hrow + 11                   ; the wins
-        bne :+
-        lda hrow + 10
-        .byte $2C
-:       lda #99
-        jsr hs_2
+        lda hrow + 10                   ; the wins
+        ldy hrow + 11
+        beq :+
+        lda #99
+:       jsr hs_2
         ldx t2
         ldy #0                          ; the name; this machine's: >
         sty t0
