@@ -175,6 +175,7 @@ EYL1    = $A500
 YK      = $A600                 ; each entry's first window line, low byte
 STR     = $A700                 ; stripe: 4 where bit 6 of the index is set
 STR0    = $A800                 ; zeros (no stripes near the horizon)
+rbuf    = $A900                 ; a network reply (256)
 .assert <stpar = 0, error, "stpar (tables.inc) is not page aligned"
 SPRTAB0 = $AC00                 ; the sprite table, two buffers of 96
 SPRTAB1 = $AF00                 ; entries, sent each step by the last road IRQ
@@ -325,7 +326,7 @@ eidx    = $45                   ; (IRQ) the next entry
 
 .code
 main:
-        lda #<__MPCODE_LOAD__           ; the multiplayer code to $8E00
+        lda #<__MPCODE_LOAD__           ; the multiplayer code to $8D00
         sta ptr
         lda #>__MPCODE_LOAD__
         sta ptr + 1
@@ -4566,7 +4567,7 @@ project:
         rts
 
 .pushseg
-.segment "MPCODE"                       ; (copied to $8E00 at the start)
+.segment "MPCODE"                       ; (copied to $8D00 at the start)
 ; Picture t1 (kind * 8 + size)'s entry into e_xl-e_dbl: from the object
 ; tables, or a spin's view's (OT_PSPIN on: sp_*, under the KERNAL, by
 ; (view - 1) * 8 + size).  Uses A, Y; keeps X.
@@ -4909,16 +4910,18 @@ hz_spawn:
 :       rts
 
 ; Hazard X passed under the car: within 36 across of the car (dead on), a
-; spin as in a crash, at half the speed; within 110, a slide (no
+; spin as in a crash, at half the speed; within 70, a slide (no
 ; steering for 70 frames on ice, 50 on oil, the car drifting one way; oil
-; also takes a quarter of the speed).  Keeps X.
+; also takes a quarter of the speed); within 100, its edge clipped: 20
+; frames, half the drift, no speed lost.  Keeps X.
+hz_r:   rts
 hz_hit: lda lift + 1                     ; (in the air: over it)
         cmp #JUMP_HI
-        bcs @rts
+        bcs hz_r
         lda o_kind,x
         cmp #OT_ICE
-        bcc @rts
-        sec                             ; |lat - plat| < 110
+        bcc hz_r
+        sec                             ; |lat - plat| < 100
         lda o_latl,x
         sbc platl
         sta t0
@@ -4933,7 +4936,7 @@ hz_hit: lda lift + 1                     ; (in the air: over it)
         lda t1
 :       bne @rts
         lda t0
-        cmp #110
+        cmp #100
         bcs @rts
         cmp #36
         bcs @slide
@@ -4951,7 +4954,20 @@ hz_hit: lda lift + 1                     ; (in the air: over it)
         rts
 @slide: lda slide
         bne @rts
-        lda #70
+        lda t0                          ; its edge (70-99): a short slide, a
+        cmp #70                         ; gentle drift, no speed lost
+        bcc @full
+        lda #20
+        sta slide
+        jsr rand
+        and #1
+        tay
+        lda hz_drift,y
+        cmp #$80
+        ror
+        sta stv
+        rts
+@full:  lda #70
         ldy o_kind,x
         cpy #OT_ICE
         beq :+
@@ -5406,7 +5422,7 @@ ghost_upd:
 
 .segment "MPCODE"
 ; --- the race: 2-4 players ---------------------------------------------------------
-; (This code runs at $8E00: MPCODE, copied there at the start.)
+; (This code runs at $8D00: MPCODE, copied there at the start.)
 
 ; A tick: the car's physics, or in a race every car's.
 ; A race: 2-4 cars on one course, each machine showing its own (lcar).
@@ -6101,6 +6117,120 @@ mp_place:
 
 ; The HUD in a race: the lap (for TIME's digits) and the place - 1 (for
 ; STAGE's).
+; NAME on the main lines: fire, and the name (hello's, sent when joining)
+; is typed.
+name_go:
+        lda t0
+        and #JOY_FIRE
+        beq @r
+        lda #1
+        sta nedit
+        lda #$FF                        ; (a key down now: not new)
+        sta kprev
+        inc mdirty
+@r:     rts
+
+; Typing the name (menu_run, each step while nedit): A-Z, 0-9 and -, as
+; the relay keeps names, 8 at most; DEL takes one back; RETURN, with one
+; at least, ends it.
+name_ed:
+        inc mdirty                      ; (its cursor blinks)
+        jsr key_get
+        cmp kprev                       ; (a key newly down)
+        beq @r
+        sta kprev
+        tax
+        beq @r
+        jsr name_len
+        cpx #1
+        beq @del
+        cpx #2
+        beq @ret
+        cpy #8
+        bcs @r
+        txa
+        sta hello + 6,y
+@r:     rts
+@del:   tya
+        beq @r
+        lda #0
+        sta hello + 5,y
+        rts
+@ret:   tya
+        beq @r
+        lda #0
+        sta nedit
+        lda stk                         ; (the stick: nothing new from typing)
+        sta mprev
+        rts
+; Y = the name's length.
+name_len:
+        ldy #0
+:       lda hello + 6,y
+        beq :+
+        iny
+        cpy #8
+        bne :-
+:       rts
+
+; The name on the NAME line (menu_draw), while typed a blinking < after it.
+name_show:
+        ldy #0
+:       lda hello + 6,y
+        beq :+
+        and #$3F
+        sta mtxt + 64 + 7,y
+        iny
+        cpy #8
+        bne :-
+:       lda nedit
+        beq @r
+        cpy #8
+        bcs @r
+        lda frame_c
+        and #16
+        beq @r
+        lda #$3C                        ; <
+        sta mtxt + 64 + 7,y
+@r:     rts
+
+; The key down now (the first in the matrix that is one of these): A-Z,
+; 0-9, - as ASCII, 1 DEL, 2 RETURN; 0 none.  Uses A, X, Y, t2, t3.
+key_get:
+        ldy #7
+@row:   lda kmask,y
+        jsr krow
+        beq @nx
+        sta t2
+        ldx #7
+@col:   asl t2
+        bcc @nc
+        stx t3
+        tya
+        asl
+        asl
+        asl
+        ora t3
+        tax
+        lda ktab,x
+        bne @r
+        ldx t3
+@nc:    dex
+        bpl @col
+@nx:    dey
+        bpl @row
+        lda #0
+@r:     rts
+kmask:  .byte $FE, $FD, $FB, $F7, $EF, $DF, $BF, $7F
+ktab:   .byte 1, 2, 0, 0, 0, 0, 0, 0                    ; DEL RETURN
+        .byte "3WA4ZSE", 0
+        .byte "5RD6CFTX"
+        .byte "7YG8BHUV"
+        .byte "9IJ0MKON"
+        .byte 0, "PL-", 0, 0, 0, 0
+        .byte 0, 0, 0, 0, 0, 0, 0, 0
+        .byte "1", 0, 0, "2", 0, 0, "Q", 0
+
 ; A race's HUD (hud, each step): LAP n/N, POS n, and after it (text sprite
 ; 6, moved there: nos_hud) the gap in metres (about z / 41): + to the car
 ; behind when first, - to the car ahead.  Over the line: no gap, the
@@ -7350,7 +7480,10 @@ pbank:   .byte 7, 8, 9, 10              ; the cars' colours: teal, red, yellow, 
 ; mirror images, copied into the turning pictures' slots while it shows.
 
 menu_run:
-        lda mprev                       ; what is new this step
+        lda nedit                       ; (typing the name: only that)
+        beq :+
+        jmp name_ed
+:       lda mprev                       ; what is new this step
         eor #$FF
         and stk
         sta t0
@@ -7407,7 +7540,10 @@ menu_run:
         lda #0
         sta msel
         rts
-:       jmp info_enter
+:       dex
+        bne :+
+        jmp info_enter
+:       jmp name_go                     ; NAME: fire to type it
 @opts:  txa                             ; the options: MUSIC, TURBO, VOLUME,
         bne :+                          ; GHOST, BACK
         jmp @stage
@@ -7572,8 +7708,9 @@ menu_draw:
         tax
         lda #$3E                        ; >
         sta mtxt,x
-        lda mopt                        ; (the options' values)
-        bne :+
+        lda mopt                        ; (the options' values; the main
+        bne :+                          ; lines: the name)
+        jsr name_show
         jmp @diff
 :       lda msong                       ; the song's name: 7 characters
         asl
@@ -9886,13 +10023,13 @@ mtpl:       SCR " START GAME     "
             SCR " MULTIPLAYER    "
             SCR " OPTIONS        "
             SCR " INFORMATION    "
-            SCR "                "
+            SCR " NAME           "
 mtpl2:      SCR " MUSIC          "               ; (the options)
             SCR " TURBO          "
             SCR " VOLUME         "
             SCR " GHOST          "
             SCR " BACK           "
-mmax:       .byte 3, 4, 0               ; the last line: main, options, the lobby
+mmax:       .byte 4, 4, 0               ; the last line: main, options, the lobby
 
 song_name:  SCR "X-RACERSUNSET RUSH   COAST  NIGHT  MIRAGE NEON   STORM  VICTORYNONE   "
 txt_tv:     SCR "MANUAL OFF    ON     "
@@ -10109,6 +10246,8 @@ haz_z:      .res 3              ; where the next hazard lies
 onmax:      .res 1              ; objects in use: OMENU behind the menu, else NOBJ
 panel_ok:   .res 1              ; the panel is in its slots
 mdirty:     .res 1              ; the menu's lines to be drawn again
+nedit:      .res 1              ; the name being typed (NAME)
+kprev:      .res 1              ; the key down last step (key_get)
 mtxt:       .res 80             ; the menu's lines
 mshown:     .res 80             ; as drawn on the panel
 minfo:      .res 1              ; 1: the INFORMATION pages show
@@ -10269,7 +10408,6 @@ wst:        .res 16             ; the last WRITE's
 cbuf:       .res 32             ; a command
 tag:        .res RING           ; the step each ring slot holds
 ring:       .res RING * 4       ; the steps' rows
-rbuf:       .res 256            ; a reply
 mslot:      .res 1
 mpl:        .res 1
 mlo:        .res 1
