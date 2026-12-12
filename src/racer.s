@@ -696,6 +696,10 @@ q_frz:  PCALL track, 4
 ; then), and a line less after 16 steps in a row that ended within the
 ; frame they started in (a light stretch of road, or a fast CPU: the
 ; Ultimate's turbo, where one-line entries come at 50 steps a second).
+.if .defined(RACER_TURBO) .or .defined(RACER_SPIN)      ; (test builds: CODE is full;
+.pushseg                                ; MPCODE is copied to $8A00 at the
+.segment "MPCODE"                       ; start, before the main loop)
+.endif
 adapt:  lda fcount                      ; frames this step took
         sec
         sbc lastf
@@ -721,6 +725,9 @@ adapt:  lda fcount                      ; frames this step took
         lda #0
         sta e_steps
 @rts:   rts
+.if .defined(RACER_TURBO) .or .defined(RACER_SPIN)
+.popseg
+.endif
 
 ; YK: entry k's first window line (low byte), H - eh * (k + 1); and how
 ; many entries fit (the road may reach up to line 16).
@@ -826,6 +833,9 @@ first_step:
         rts
 
 .ifdef RACER_STEP
+.pushseg
+.segment "MPCODE"                       ; (test builds: CODE is full; this is
+                                        ; copied to $8A00 at the start)
 ; Test build: steps 64-4095 (most of a lap): the most cycles a step took,
 ; interrupts and all (CIA 2's timer A), / 256 as VICE's exit code (two PAL
 ; frames: 153); with RACER_STEP=2, the steps that took three frames or more.
@@ -883,8 +893,12 @@ step_end:
   .endif
         sta $D7FF
 @no:    rts
+.popseg
 .endif
 .ifdef RACER_PROF
+.pushseg
+.segment "MPCODE"                       ; (test builds: CODE is full; this is
+                                        ; copied to $8A00 at the start)
 ; Test build: the cycles call RACER_PROF of the main loop takes (with
 ; interrupts off, counted by CIA 2's timer A), averaged over 64 steps after
 ; the first 64; VICE's exit code is the average / 128.
@@ -957,6 +971,7 @@ prof_end:
         rol
         sta $D7FF
 @skip:  rts
+.popseg
 .endif
 
 
