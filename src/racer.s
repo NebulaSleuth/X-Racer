@@ -6697,9 +6697,11 @@ on_steps:
         jmp :-
 @out:   rts
 
-; A race's ticks this step (X, Z when none): two a step, the steps as the
-; clock allows (25 a second) when they are here, one more when far behind;
-; none until `delay' steps are held.
+; A race's ticks this frame (X, Z when none): the ticks as the clock
+; allows (50 a second, as alone: one a frame, not a step's two at once,
+; which jerks the road) while their steps are here, one more when far
+; behind; none until `delay' steps are held.  A step's second tick (mtk 1)
+; needs no row.
 net_ticks:
         sec                             ; held, not played (under RING)
         lda held
@@ -6712,11 +6714,15 @@ net_ticks:
         bcc @none
         lda #1
         sta playing
-:       ldx #0                          ; due: 25 a second, by the frames
+:       lda mk2                         ; the ticks here: two a step, and
+        asl                             ; the second of the step begun
+        ora mtk
+        sta mk2
+        ldx #0                          ; due: 50 a second, by the frames
         ldy dt
 @f:     lda nacc
         clc
-        adc #25
+        adc #TICK_HZ
 @t:     cmp fps_sec
         bcc @nf
         sbc fps_sec
@@ -6726,14 +6732,15 @@ net_ticks:
         dey
         bne @f
         stx mk3
-        lda mk2                         ; far behind (more than delay + 1
-        sec                             ; after these): one more
+        lda delay                       ; far behind (more than 2 delay + 3
+        asl                             ; ticks after these): one more
+        adc #3
+        sta t0
+        lda mk2
+        sec
         sbc mk3
         bcc @cap
-        sec
-        sbc delay
-        bcc @ok
-        cmp #2
+        cmp t0
         bcc @ok
         inc mk3
 @ok:    lda mk3
@@ -6741,11 +6748,10 @@ net_ticks:
         bcc :+
         beq :+
 @cap:   lda mk2
-:       cmp #4
+:       cmp #7
         bcc :+
-        lda #3
-:       asl
-        tax
+        lda #6
+:       tax
         rts
 @none:  ldx #0
         rts
@@ -6776,13 +6782,9 @@ net_row:
         bcc @nosum
         lda #0
         sta sumc
-@nosum: lda played
-        and #RING - 1
-        tax
-        eor #$80                        ; (that slot free again)
-        sta tag,x
-        txa
-        asl
+@nosum: lda played                     ; (its tag stays: this step is never
+        and #RING - 1                   ; wanted again.  Not slot + 128: that
+        asl                             ; is the step 128 on, taken as here)
         asl
         tay
         ldx #0
@@ -9829,7 +9831,7 @@ delay:      .res 1              ; steps held back (the relay's)
 sumc:       .res 1              ; steps to the next checksum
 sum_step:   .res 2              ; the checksum's step ($FFFF none)
 sum_val:    .res 2              ; (after sum_step: sent together)
-nacc:       .res 1              ; net_ticks: 25 a frame, a step each fps_sec
+nacc:       .res 1              ; net_ticks: 50 a frame, a tick each fps_sec
 mtk:        .res 1              ; a step's tick: 1 the first
 tx:         .res 2
 mk2:        .res 1
