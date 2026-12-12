@@ -6294,16 +6294,32 @@ id_cmd: tax
         bcs :+
         jmp uci_ok
 :       rts
-; The home folder, VICX.ID opened (A: $01 to read, $0A to write anew).
+; VICX.ID opened (A: $01 to read, $0A to write anew): in the home folder,
+; else /SD, else /Usb0 (the home folder is a setting, often empty: the
+; root then, where no file can be).  Carry set: none opened.
 id_open:
         lda #$01
 id_opn: sta c_ido + 3
-        lda #<c_idh
-        ldy #>c_idh
+        lda #0
+        sta mk2
+@dir:   ldx mk2
+        lda id_dl,x
+        ldy id_dh,x
         jsr id_cmd
+        bcs @next
         lda #<c_ido
         ldy #>c_ido
-        jmp id_cmd
+        jsr id_cmd
+        bcc @r
+@next:  inc mk2
+        lda mk2
+        cmp #3
+        bcc @dir
+@r:     rts
+id_dl:  .byte <c_idh, <c_sd, <c_usb
+id_dh:  .byte >c_idh, >c_sd, >c_usb
+c_sd:   .byte 5, 1, $11, "/SD"          ; DOS: change to /SD
+c_usb:  .byte 7, 1, $11, "/Usb0"
 
 ; The name typed (RETURN): unchanged, kept; else the relay asked for it
 ; (REGISTER), its token kept (taken or bad: carry set, the answer shown,
