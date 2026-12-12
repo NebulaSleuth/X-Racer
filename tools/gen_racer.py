@@ -53,7 +53,9 @@ import os
 import random
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)                                       # racer_spin
+sys.path.insert(0, os.path.join(HERE, "..", "kit", "vicxkit"))  # the kit's tools
 import pngio  # noqa: E402
 from png2vicx import tiles as pack_tiles, pack4  # noqa: E402
 from gen_art import lerp, ramp  # noqa: E402

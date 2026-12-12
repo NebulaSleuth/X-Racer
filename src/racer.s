@@ -93,7 +93,7 @@ NEED_XRAM_MB = 2
 NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER | VICX_FEAT_WINDOWS
 HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
-CPU_TEXT     = HUDTXT + 7 * 8       ; demo.inc's "FPS nn": shown nowhere (text
+CPU_TEXT     = HUDTXT + 7 * 8       ; the kit's "FPS nn": shown nowhere (text
                                     ; sprite 2 shows nitro's charges)
 .if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_SPIN)
 LD_IN        = $5700                ; (a test build is longer; it gets its
@@ -102,7 +102,8 @@ LD_OUT       = $6500                ; data from the REU image, not the disk)
 LD_IN        = $5700                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
-.include "demo.inc"
+LD_IN_PACKMAX = 1                   ; the loader checks LD_IN + DATA_PACKMAX <= LD_OUT
+.include "kit.inc"
 .include "assets.inc"
 .include "tables.inc"
 .include "racer_gen.inc"
@@ -1331,7 +1332,7 @@ d1_set: ldx #<(VICX_DMADESC + 1 * 32 + VICX_D_FLAGS)
         sta VICX_P1_DATA
         rts
 
-; One frame of the music (the song msong, rendered by tools/sound/sidplay.py:
+; One frame of the music (the song msong, rendered by the kit's sidplay.py:
 ; the SID's 25 registers a frame, stored a register at a time) into the
 ; SID; it loops.
 ; The frame comes from XRAM by DMA (descriptor 1) into mbuf: the CPU halts

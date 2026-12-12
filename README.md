@@ -13,8 +13,8 @@ sprites, a DMA blitter and XRAM (an REU of 2 MB or more): see
 [VIC-X](https://github.com/NebulaSleuth/VIC-X) for the hardware and its
 spec. It runs in the VICE fork with VIC-X (`x64sc -vicx`), on a MiSTer
 with the C64X core, and on an Ultimate (U64, C64 Ultimate) with the VIC-X
-core. VIC-X is not a build dependency: the few files the build needs from
-it are vendored here (see [VENDORED.md](VENDORED.md)).
+core. The files the build needs from VIC-X come from the kit (see
+Building).
 
 It was written as the `racer` demo in the VIC-X repo and moved here with
 its history.
@@ -54,6 +54,10 @@ address built in (see Building); nothing of the Relay is in this repo.
 
 ## Building
 
+Clone with the kit: `git clone --recursive`, or `git submodule update --init`
+after a plain clone. `kit/` is [vicx-kit](https://github.com/NebulaSleuth/vicx-kit),
+the VIC-X games' shared start-up, loader, hardware headers and build tools.
+
 Needs Python 3 with numpy and Pillow (`tools/racer_spin.py` turns the
 car's spin pictures into sprite frames) and cc65 (`ca65`, `ld65`). From `src/`:
 
@@ -83,7 +87,7 @@ player car's spin views are pictures in `src/art/racer_spin/`, made from
 the hand-drawn car by an image model with `tools/racer_spin_nb.py` (needs
 `GEMINI_API_KEY`; only to remake them, not to build). The music is
 `src/music/racer*.mus`, turned into SID register frames by
-`tools/sound/sidplay.py`; the INFORMATION pages are `src/racer_info.txt`.
+`kit/vicxkit/sound/sidplay.py`; the INFORMATION pages are `src/racer_info.txt`.
 
 ## Running
 
