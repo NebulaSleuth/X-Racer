@@ -6239,13 +6239,17 @@ uci_do: lda UCI_CMD
         jsr net_fast
         plp
         rts
-@wait:  ldx #0
-        ldy #0
+@wait:  lda #16                         ; (up to some 25 s: a folder change
+        sta uwait                       ; reads its whole listing, long on a
+        ldx #0                          ; full card; given up early, every
+        ldy #0                          ; reply after came one late)
 :       jsr uci_ready
         bcs :+
         dex
         bne :-
         dey
+        bne :-
+        dec uwait
         bne :-
         sec                             ; (no end)
         rts
@@ -6268,11 +6272,28 @@ uci_ok: lda sbuf
 
 ; VICX.ID into hello's name and token (the start: once, from menu_run).
 id_load:
+        lda UCI_CMD                     ; (the interface as it was left by
+        cmp #$C9                        ; what ran before: aborted, its error
+        bne @cl                         ; cleared, idle, as net_open does)
+        jsr net_slow
+        lda #C_ABORT | C_CLRERR
+        sta UCI_CTRL
+        ldx #0
+        ldy #0
+:       lda UCI_CTRL
+        and #U_STATE
+        beq :+
+        dex
+        bne :-
+        dey
+        bne :-
+:       jsr net_fast
         jsr id_open
-        lda #<c_idr
-        ldy #>c_idr
+        lda #0
+        sta rlen
+        lda #<c_idr                     ; (its 16 bytes: judged by the length,
+        ldy #>c_idr                     ; the status comes after the data)
         jsr id_cmd
-        bcs @cl
         lda rlen
         cmp #16
         bcc @cl
@@ -10575,6 +10596,7 @@ onmax:      .res 1              ; objects in use: OMENU behind the menu, else NO
 panel_ok:   .res 1              ; the panel is in its slots
 mdirty:     .res 1              ; the menu's lines to be drawn again
 nedit:      .res 1              ; the name being typed (NAME)
+uwait:      .res 1              ; uci_do's wait
 nold:       .res 8              ; the name before typing
 idone:      .res 1              ; VICX.ID read
 nmsg:       .res 1              ; the relay's answer on the NAME line (NM_)
