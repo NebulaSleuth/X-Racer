@@ -1020,13 +1020,14 @@ def logo(text="X-RACER"):
 
 def shadow():
     """The car's shadow on the road while it jumps: 64x8 8-bit (shown at
-    double width), an ellipse in the car bank's outline colour (entry 113),
-    its rim stippled."""
+    double width), a solid ellipse in the car bank's outline colour (entry
+    113); no stippled rim (sprites are not see-through: over a light road
+    the stipple read as black and white)."""
     out = bytearray(64 * 8)
     for y in range(8):
         for x in range(64):
             d = ((x + 0.5 - 32) / 29) ** 2 + ((y + 0.5 - 4) / 3.6) ** 2
-            if d < 0.7 or (d < 1 and (x + y) & 1):
+            if d < 0.85:
                 out[y * 64 + x] = 7 * 16 + O
     return bytes(out)
 

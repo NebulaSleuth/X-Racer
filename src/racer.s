@@ -66,7 +66,6 @@
 ;   RACER_LAPS=n    a race's laps (2); RACER_SUM=t: the cars' checksum at tick t
 ;                   is the exit code (-debugcart; bit 7 set: 1 is VICE's timeout)
 ;   RACER_PSPIN=n   a race's other cars drawn at spin count n (their views)
-;   RACER_NET       MULTIPLAYER by a script; RACER_NETP: and the autopilot drives
 ;   RACER_DET       with RACER_PLAY: no autopilot steering (the same sticks
 ;                   each tick: PAL and NTSC, a game and its ghost, must agree)
 ;   RACER_GHOST     with RACER_TUP: a game again at once after a best (its ghost);
@@ -75,10 +74,7 @@
 ;   RACER_NOS       with RACER_PLAY: nitro whenever a charge is left, at the top
 ;   RACER_PLAY      a game at once, driven by the autopilot (=2: into the
 ;                   traffic, =3: on the grass among the roadside objects)
-;   RACER_HITS      exit code: the collisions in 600 steps
 ;   RACER_SPIN      a spin every 150 frames, each the other way
-;   RACER_MENU      the menu by a script: down, right (song 2), up, fire
-;   RACER_INFO      the menu by a script: INFORMATION, then the next page
 ;   RACER_POS=n     the run starts at block n of the lap's 256
 ;   RACER_TURBO=n   with RACER_EH=1, turbo's road at 1 MHz: the game stops
 ;                   at step n (t_frz) and the road IRQs write every third
@@ -100,7 +96,7 @@ HUDTXT       = $AA00                ; the text sprites' characters (7 x 8)
 HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 7 * 8       ; demo.inc's "FPS nn": shown nowhere (text
                                     ; sprite 2 shows nitro's charges)
-.if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO)
+.if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_SPIN)
 LD_IN        = $5700                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
@@ -176,6 +172,15 @@ YK      = $A600                 ; each entry's first window line, low byte
 STR     = $A700                 ; stripe: 4 where bit 6 of the index is set
 STR0    = $A800                 ; zeros (no stripes near the horizon)
 rbuf    = $A900                 ; a network reply (256)
+ring    = $AA80                 ; the steps' rows (RING * 4: to $AB7F)
+tag     = $AB80                 ; the step each ring slot holds (RING)
+cbuf    = $ABC0                 ; a command (32)
+sbuf    = $ABE0                 ; a reply's status (16)
+mtxt    = $FE00                 ; the menu's lines (80; under the KERNAL,
+mshown  = $FE50                 ; after the curve tables), as drawn on the
+mlob    = $FEA0                 ; panel, the lobby's lines: to $FEEF
+.assert sp_dbl + 64 <= mtxt, error, "the tables under the KERNAL reach the menu's lines"
+.assert RING * 4 = 256 .and RING = 64, error, "ring, tag: their places"
 .assert <stpar = 0, error, "stpar (tables.inc) is not page aligned"
 SPRTAB0 = $AC00                 ; the sprite table, two buffers of 96
 SPRTAB1 = $AF00                 ; entries, sent each step by the last road IRQ
@@ -326,7 +331,7 @@ eidx    = $45                   ; (IRQ) the next entry
 
 .code
 main:
-        lda #<__MPCODE_LOAD__           ; the multiplayer code to $8D00
+        lda #<__MPCODE_LOAD__           ; the multiplayer code to $8A00
         sta ptr
         lda #>__MPCODE_LOAD__
         sta ptr + 1
@@ -684,20 +689,6 @@ q_frz:  PCALL track, 4
         jsr cpu_end
 .if .not (.defined(RACER_PROF) .or .defined(RACER_EH))  ; (PROF: IRQs held off, the frames miscounted)
         jsr adapt
-.endif
-.ifdef RACER_HITS
-        inc dbg_n                       ; test: the hits in 600 steps
-        bne :+
-        inc dbg_n + 1
-:       lda dbg_n
-        cmp #<600
-        bne :+
-        lda dbg_n + 1
-        cmp #>600
-        bne :+
-        lda hits
-        sta $D7FF
-:
 .endif
         jmp loop
 
@@ -3423,9 +3414,7 @@ new_game:
         jsr nos_new                     ; (nitro's charges; the weather)
         lda #0
         jsr layout
-        lda #60                         ; (a stage: about 21 s at the top;
-                                        ; 60 for now, easy, to try the later
-                                        ; stages)
+        lda #27                         ; (a stage: about 21 s at the top)
         sta tsec
         lda #<msg_go
         ldx #>msg_go
@@ -3635,7 +3624,7 @@ state_run:
         lda state
         cmp #ST_PLAY
         bne @nplay
-.if .defined(RACER_PLAY) .or .defined(RACER_NETP)
+.ifdef RACER_PLAY
         jsr pilot
 .endif
         jsr nos_step                    ; (nitro: a double tap, or N)
@@ -3796,22 +3785,6 @@ sticks:
         and #$1F
 .endif
         sta stk
-.if .defined(RACER_MENU) || .defined(RACER_INFO) || .defined(RACER_NET)
-        inc dbg_n                       ; test: the menu by a script (once:
-        bne :+                          ; not again after 256 steps)
-        inc dbg_n + 1
-:       lda dbg_n + 1
-        bne @mtd
-        ldx #MTEST_N - 1
-@mt:    lda dbg_n
-        cmp mtest_t,x
-        bne :+
-        lda mtest_s,x
-        sta stk
-:       dex
-        bpl @mt
-@mtd:
-.endif
         lda #$FF
         sta $DC02
         lda #$FD                        ; column 1: W (bit 1) A (2) S (5)
@@ -4575,7 +4548,7 @@ project:
         rts
 
 .pushseg
-.segment "MPCODE"                       ; (copied to $8D00 at the start)
+.segment "MPCODE"                       ; (copied to $8A00 at the start)
 ; Picture t1 (kind * 8 + size)'s entry into e_xl-e_dbl: from the object
 ; tables, or a spin's view's (OT_PSPIN on: sp_*, under the KERNAL, by
 ; (view - 1) * 8 + size).  Uses A, Y; keeps X.
@@ -5445,7 +5418,7 @@ ghost_upd:
 
 .segment "MPCODE"
 ; --- the race: 2-4 players ---------------------------------------------------------
-; (This code runs at $8D00: MPCODE, copied there at the start.)
+; (This code runs at $8A00: MPCODE, copied there at the start.)
 
 ; A tick: the car's physics, or in a race every car's.
 ; A race: 2-4 cars on one course, each machine showing its own (lcar).
@@ -6140,6 +6113,7 @@ mp_place:
 
 ; The HUD in a race: the lap (for TIME's digits) and the place - 1 (for
 ; STAGE's).
+.ifndef RACER_PLAY                     ; (the autopilot's test builds: no NAME)
 ; NAME on the main lines: fire, and the name (hello's, sent when joining)
 ; is typed.
 name_go:
@@ -6151,6 +6125,11 @@ name_go:
         lda #$FF                        ; (a key down now: not new)
         sta kprev
         inc mdirty
+        ldx #7                          ; (the name before: unchanged, no
+:       lda hello + 6,x                 ; asking the relay again)
+        sta nold,x
+        dex
+        bpl :-
 @r:     rts
 
 ; Typing the name (menu_run, each step while nedit): A-Z, 0-9 and -, as
@@ -6181,6 +6160,8 @@ name_ed:
         rts
 @ret:   tya
         beq @r
+        jsr id_set                      ; the relay asked, VICX.ID written
+        bcs @r                          ; (taken or bad: typing on)
         lda #0
         sta nedit
         lda stk                         ; (the stick: nothing new from typing)
@@ -6198,7 +6179,18 @@ name_len:
 
 ; The name on the NAME line (menu_draw), while typed a blinking < after it.
 name_show:
+        ldx nmsg_t                      ; (the relay's answer: TAKEN, BAD
+        beq @nm                         ; NAME, GUEST, a while)
+        ldx nmsg
         ldy #0
+:       lda nmsg_s,x
+        sta mtxt + 64 + 7,y
+        inx
+        iny
+        cpy #8
+        bne :-
+        rts
+@nm:    ldy #0
 :       lda hello + 6,y
         beq :+
         and #$3F
@@ -6216,6 +6208,257 @@ name_show:
         lda #$3C                        ; <
         sta mtxt + 64 + 7,y
 @r:     rts
+
+; --- the player's name and token: VICX.ID, every VIC-X game's -------------
+; VICX.ID, in the Ultimate's home folder: the name (8, ASCII, $00s after
+; it) and the relay's token for it (8; $00s: a guest).  Read once at the
+; start (id_load), written when a name is set (id_set); through the
+; command interface's DOS target, as hello's name and token.
+HELLO_NAME = hello + 6
+HELLO_TOK  = hello + 18
+
+; Command Y:X (length, then the bytes) to its end, waiting, at 1 MHz: the
+; reply in rbuf (rlen), the status in sbuf.  Carry set: no interface, or
+; no end in a while.
+uci_do: lda UCI_CMD
+        cmp #$C9
+        bne @no
+        stx t2
+        sty t3
+        jsr net_slow
+        lda ns                          ; (a network command still going:
+        beq @go                         ; its end first)
+        jsr @wait
+        lda #NS_IDLE
+        sta ns
+@go:    ldx t2
+        ldy t3
+        jsr uci_issue
+        jsr @wait
+        php
+        jsr net_fast
+        plp
+        rts
+@wait:  ldx #0
+        ldy #0
+:       jsr uci_ready
+        bcs :+
+        dex
+        bne :-
+        dey
+        bne :-
+        sec                             ; (no end)
+        rts
+:       jsr uci_collect
+        clc
+        rts
+@no:    sec
+        rts
+; Carry clear when the last status was 00 (OK).
+uci_ok: lda sbuf
+        cmp #'0'
+        bne :+
+        lda sbuf + 1
+        cmp #'0'
+        bne :+
+        clc
+        rts
+:       sec
+        rts
+
+; VICX.ID into hello's name and token (the start: once, from menu_run).
+id_load:
+        jsr id_open
+        lda #<c_idr
+        ldy #>c_idr
+        jsr id_cmd
+        bcs @cl
+        lda rlen
+        cmp #16
+        bcc @cl
+        lda rbuf                        ; (a name, at least its first)
+        beq @cl
+        ldx #7
+:       lda rbuf,x
+        sta HELLO_NAME,x
+        lda rbuf + 8,x
+        sta HELLO_TOK,x
+        dex
+        bpl :-
+@cl:    lda #<c_idc
+        ldy #>c_idc
+        ; falls into id_cmd
+; Command A:Y, carry as uci_do's and the status's.
+id_cmd: tax
+        jsr uci_do
+        bcs :+
+        jmp uci_ok
+:       rts
+; The home folder, VICX.ID opened (A: $01 to read, $0A to write anew).
+id_open:
+        lda #$01
+id_opn: sta c_ido + 3
+        lda #<c_idh
+        ldy #>c_idh
+        jsr id_cmd
+        lda #<c_ido
+        ldy #>c_ido
+        jmp id_cmd
+
+; The name typed (RETURN): unchanged, kept; else the relay asked for it
+; (REGISTER), its token kept (taken or bad: carry set, the answer shown,
+; typing on); no relay: a guest's.  Then VICX.ID written.
+id_set: ldx #7
+:       lda HELLO_NAME,x
+        cmp nold,x
+        bne @new
+        dex
+        bpl :-
+        ldx #7                          ; (unchanged and with its token: kept;
+:       lda HELLO_TOK,x                 ; a guest's: asked again)
+        bne @kept
+        dex
+        bpl :-
+        bmi @new
+@kept:  clc
+        rts
+@new:   ldx #7
+        lda #0
+:       sta HELLO_TOK,x                 ; (the old token was the old name's)
+        dex
+        bpl :-
+        jsr id_reg
+        cmp #1
+        beq @bad
+        cmp #2
+        beq @bad
+        cmp #3
+        bne :+
+        lda #NM_GUEST                   ; (no relay: a guest; asked next time
+        jsr nm_show                     ; the name is set)
+:       jsr id_save
+        clc
+        rts
+@bad:   ldx #NM_TAKEN
+        cmp #1
+        beq :+
+        ldx #NM_BAD
+:       txa
+        jsr nm_show
+        sec
+        rts
+nm_show:
+        sta nmsg
+        lda #100
+        sta nmsg_t
+        rts
+
+; REGISTER (the name) to the relay until its KEY comes (2 s at most): A 0
+; the name is this machine's (the token in hello), 1 taken, 2 bad, 3 no
+; relay.  Waits; the menu still.
+id_reg: lda handle_ok
+        bne :+
+        jsr net_slow
+        jsr net_open
+        php
+        jsr net_fast
+        plp
+        bcs @none
+:       lda #100
+        sta t0
+@send:  lda #'N'                        ; REGISTER: N, the name
+        sta cbuf + 4
+        ldx #7
+:       lda HELLO_NAME,x
+        sta cbuf + 5,x
+        dex
+        bpl :-
+        lda #12
+        sta cbuf
+        lda #NET_T
+        sta cbuf + 1
+        lda #N_WRITE
+        sta cbuf + 2
+        lda handle
+        sta cbuf + 3
+        ldx #<cbuf
+        ldy #>cbuf
+        jsr uci_do
+        bcs @none
+@read:  lda fcount                      ; (a frame between reads)
+:       cmp fcount
+        beq :-
+        lda handle
+        sta c_read + 3
+        ldx #<c_read
+        ldy #>c_read
+        jsr uci_do
+        bcs @none
+        lda rlen
+        cmp #4
+        bcc @again
+        lda rbuf + 1
+        bne @again
+        lda rbuf + 2
+        cmp #'K'
+        bne @again
+        ldx #7                          ; KEY: status, token
+:       lda rbuf + 4,x
+        sta HELLO_TOK,x
+        dex
+        bpl :-
+        lda rbuf + 3
+        beq @r
+        cmp #1
+        beq @r
+        lda #2
+@r:     rts
+@again: dec t0
+        beq @none
+        lda t0
+        and #15                         ; (again, now and then)
+        beq @send
+        bne @read
+@none:  lda #3
+        rts
+c_read: .byte 5, NET_T, N_READ, 0, 250, 0
+
+; VICX.ID written: the name, the token.
+id_save:
+        lda #$0A                        ; (to write, anew)
+        jsr id_opn
+        bcs @cl
+        lda #20
+        sta cbuf
+        lda #1
+        sta cbuf + 1
+        lda #$05                        ; WRITE_DATA: 2 bytes, then the data
+        sta cbuf + 2
+        lda #0
+        sta cbuf + 3
+        sta cbuf + 4
+        ldx #7
+:       lda HELLO_NAME,x
+        sta cbuf + 5,x
+        lda HELLO_TOK,x
+        sta cbuf + 13,x
+        dex
+        bpl :-
+        ldx #<cbuf
+        ldy #>cbuf
+        jsr uci_do
+@cl:    lda #<c_idc
+        ldy #>c_idc
+        jmp id_cmd
+
+c_idh:  .byte 2, 1, $17                 ; DOS: the home folder
+c_ido:  .byte 10, 1, $02, $01, "VICX.ID" ; open (to read / to write anew)
+c_idr:  .byte 4, 1, $04, 16, 0          ; read 16
+c_idc:  .byte 2, 1, $03                 ; close
+NM_TAKEN = 0
+NM_BAD   = 8
+NM_GUEST = 16
+nmsg_s: SCR "TAKEN   BAD NAMEGUEST   "
 
 ; The key down now (the first in the matrix that is one of these): A-Z,
 ; 0-9, - as ASCII, 1 DEL, 2 RETURN; 0 none.  Uses A, X, Y, t2, t3.
@@ -6253,6 +6496,7 @@ ktab:   .byte 1, 2, 0, 0, 0, 0, 0, 0                    ; DEL RETURN
         .byte 0, "PL-", 0, 0, 0, 0
         .byte 0, 0, 0, 0, 0, 0, 0, 0
         .byte "1", 0, 0, "2", 0, 0, "Q", 0
+.endif
 
 ; A race's HUD (hud, each step): LAP n/N, POS n, and after it (text sprite
 ; 6, moved there: nos_hud) the gap in metres (about z / 41): + to the car
@@ -7535,10 +7779,21 @@ pbank:   .byte 7, 8, 9, 10              ; the cars' colours: teal, red, yellow, 
 ; mirror images, copied into the turning pictures' slots while it shows.
 
 menu_run:
-        lda nedit                       ; (typing the name: only that)
+.ifndef RACER_PLAY
+        lda idone                       ; (VICX.ID: once, at the first menu)
+        bne :+
+        inc idone
+        jsr id_load
+:       lda nmsg_t                      ; (the relay's answer shown a while)
+        beq :+
+        dec nmsg_t
+        inc mdirty
+:       lda nedit                       ; (typing the name: only that)
         beq :+
         jmp name_ed
-:       lda mprev                       ; what is new this step
+:
+.endif
+        lda mprev                       ; what is new this step
         eor #$FF
         and stk
         sta t0
@@ -7598,7 +7853,12 @@ menu_run:
 :       dex
         bne :+
         jmp info_enter
-:       jmp name_go                     ; NAME: fire to type it
+:
+.ifndef RACER_PLAY
+        jmp name_go                     ; NAME: fire to type it
+.else
+        rts
+.endif
 @opts:  txa                             ; the options: MUSIC, TURBO, VOLUME,
         bne :+                          ; GHOST, BACK
         jmp @stage
@@ -7765,7 +8025,9 @@ menu_draw:
         sta mtxt,x
         lda mopt                        ; (the options' values; the main
         bne :+                          ; lines: the name)
+.ifndef RACER_PLAY
         jsr name_show
+.endif
         jmp @diff
 :       lda msong                       ; the song's name: 7 characters
         asl
@@ -9118,9 +9380,9 @@ nos_new:
 ; A checkpoint in a game: the time it gives, CP_T0 s at the first, CP_DT
 ; less at each after, CP_MIN at least (the game gets harder); CHECKPOINT
 ; +nn; then nitro's charge and the stage's weather.
-CP_T0   = 30
-CP_DT   = 2
-CP_MIN  = 14
+CP_T0   = 20
+CP_DT   = 1
+CP_MIN  = 12
 cp_time:
         lda #CP_T0
         ldx cp_n
@@ -10058,21 +10320,6 @@ txt_kmh:   SCR " KMH"
 pal_sl:     .byte <PAL, <(PAL + 960), <(PAL + 2 * 960), <(PAL + 3 * 960)
 pal_sm:     .byte >PAL, >(PAL + 960), >(PAL + 2 * 960), >(PAL + 3 * 960)
 pal_sh:     .byte ^PAL, ^(PAL + 960), ^(PAL + 2 * 960), ^(PAL + 3 * 960)
-.ifdef RACER_MENU                       ; OPTIONS, song 2, GHOST ON, BACK, START
-mtest_t:    .byte 60, 70, 80, 100, 110, 120, 130, 150, 160, 170, 180, 190, 200, 230
-mtest_s:    .byte JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_RIGHT, JOY_DOWN, JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_DOWN, JOY_FIRE, JOY_UP, JOY_UP, JOY_UP, JOY_FIRE
-MTEST_N = 14
-.endif
-.ifdef RACER_INFO
-mtest_t:    .byte 100, 105, 110, 115, 160, 220
-mtest_s:    .byte JOY_DOWN, JOY_DOWN, JOY_DOWN, JOY_FIRE, JOY_RIGHT, JOY_FIRE
-MTEST_N = 6
-.endif
-.ifdef RACER_NET                        ; MULTIPLAYER at once
-mtest_t:    .byte 60, 70
-mtest_s:    .byte JOY_DOWN, JOY_FIRE
-MTEST_N = 2
-.endif
 ; the menu's lines (menu_draw), 16 characters each
 mtpl:       SCR " START GAME     "
             SCR " MULTIPLAYER    "
@@ -10277,7 +10524,6 @@ pyl:        .res NDROP          ; y + 32
 pyh:        .res NDROP
 psp:        .res NDROP          ; fall a frame
 ppt:        .res NDROP          ; pattern (its low byte)
-pfl:        .res NDROP          ; flip
 dmax:       .res 1              ; drops the chip has entries for
 wn:         .res 1              ; drops on this step
 sprline:    .res 1              ; CAP_SPRLINE
@@ -10287,6 +10533,7 @@ wattr:      .res 1              ; and attributes
 wysave:     .res 1
 wtmp:       .res 1
 pph:        .res NDROP          ; snow's sway phase
+pfl:        .res NDROP          ; flip
 wdxl:       .res 1              ; a drop's x as shown
 wdxh:       .res 1
 gstep:      .res 1              ; the grip: the steering's step
@@ -10302,6 +10549,10 @@ onmax:      .res 1              ; objects in use: OMENU behind the menu, else NO
 panel_ok:   .res 1              ; the panel is in its slots
 mdirty:     .res 1              ; the menu's lines to be drawn again
 nedit:      .res 1              ; the name being typed (NAME)
+nold:       .res 8              ; the name before typing
+idone:      .res 1              ; VICX.ID read
+nmsg:       .res 1              ; the relay's answer on the NAME line (NM_)
+nmsg_t:     .res 1              ; and its time
 inroad:     .res 1              ; the road's IRQs running (irq_first-ie_last)
 njoy:       .res 1              ; the stick for the next INPUT (ticks)
 .ifdef RACER_NDBG
@@ -10315,8 +10566,6 @@ nsgo:       .res 1              ; START came (on_start): cars nsa, this nsx
 nsa:        .res 1
 nsx:        .res 1
 kprev:      .res 1              ; the key down last step (key_get)
-mtxt:       .res 80             ; the menu's lines
-mshown:     .res 80             ; as drawn on the panel
 minfo:      .res 1              ; 1: the INFORMATION pages show
 ipage:      .res 1              ; their page
 hshown:     .res 1              ; the hint on the bar ($FF: none yet)
@@ -10469,12 +10718,7 @@ mtk:        .res 1              ; a step's tick: 1 the first
 tx:         .res 2
 mk2:        .res 1
 mk3:        .res 1
-mlob:       .res 80             ; the lobby's lines
-sbuf:       .res 16             ; the reply's status
 wst:        .res 16             ; the last WRITE's
-cbuf:       .res 32             ; a command
-tag:        .res RING           ; the step each ring slot holds
-ring:       .res RING * 4       ; the steps' rows
 mslot:      .res 1
 mpl:        .res 1
 mlo:        .res 1
@@ -10495,7 +10739,7 @@ msg_buf:    .res 16             ; a message made up (CHECKPOINT +nn)
 .ifdef RACER_QUIT
 q_t:        .res 1
 .endif
-.if .defined(RACER_HITS) || .defined(RACER_SPIN) || .defined(RACER_MENU) || .defined(RACER_INFO) || .defined(RACER_NET)
+.if .defined(RACER_SPIN)
 dbg_n:      .res 2
 .endif
 .ifdef RACER_TURBO
