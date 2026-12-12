@@ -975,13 +975,15 @@ LOGO_FONT = {
     "A": ["01110", "11011", "11011", "11111", "11011", "11011", "11011"],
     "C": ["01111", "11000", "11000", "11000", "11000", "11000", "01111"],
     "E": ["11111", "11000", "11000", "11110", "11000", "11000", "11111"],
+    "X": ["11011", "11011", "01110", "01110", "01110", "11011", "11011"],
+    "-": ["00000", "00000", "00000", "01110", "00000", "00000", "00000"],
 }
 
 
-def logo(text="RACER"):
-    """The menu's title, 128 x 32: bold letters of 4 x 4 cells, slanted,
+def logo(text="X-RACER"):
+    """The menu's title, 176 x 32: bold letters of 4 x 4 cells, slanted,
     chrome above a red stripe and teal below, outlined, with a shadow."""
-    w, h, cell, gap = 128, 32, 4, 4
+    w, h, cell, gap = 176, 32, 4, 3
     lw = 5 * cell
     th = 7 * cell                                   # 28 rows
     total = len(text) * lw + (len(text) - 1) * gap + th // 4
@@ -1030,14 +1032,14 @@ def shadow():
 
 
 def flags():
-    """The winner's checkered flag, three frames of its wave, 32x32 4-bit
+    """The winner's checkered flag, two frames of its wave, 32x32 4-bit
     in the car's bank: a pole on the left (a gold knob), the cloth pinned
     to it, waving more toward its free end, black and white squares (the
     white shaded grey where the cloth turns away), outlined."""
     out = []
-    for k in range(3):
+    for k in range(2):
         img = [[0] * 32 for _ in range(32)]
-        ph = k * 2 * math.pi / 3
+        ph = k * math.pi
         for x in range(4, 31):                      # the cloth, column by column
             u = (x - 4) / 26
             dy = 2.6 * u * math.sin(2 * math.pi * 1.1 * u - ph)
@@ -1343,7 +1345,7 @@ def main():
     for y, row in enumerate(limg):                  # the title on the panel's top
         for x, v in enumerate(row):
             if v:
-                pimg[6 + y][32 + x] = v
+                pimg[6 + y][8 + x] = v
     pdata = bytearray()
     for py in (0, 64):
         for px in (0, 64, 128):

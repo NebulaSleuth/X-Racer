@@ -64,7 +64,7 @@
 ;   RACER_TUP=n     with RACER_PLAY: the clock n s at most (TIME UP, the best score)
 ;   RACER_MP=n      with RACER_PLAY: a race of n cars (2-4), the rest bots
 ;   RACER_LAPS=n    a race's laps (2); RACER_SUM=t: the cars' checksum at tick t
-;                   is the exit code (-debugcart)
+;                   is the exit code (-debugcart; bit 7 set: 1 is VICE's timeout)
 ;   RACER_PSPIN=n   a race's other cars drawn at spin count n (their views)
 ;   RACER_NET       MULTIPLAYER by a script; RACER_NETP: and the autopilot drives
 ;   RACER_DET       with RACER_PLAY: no autopilot steering (the same sticks
@@ -139,6 +139,10 @@ OBJ_V        = $10000           ; two 2 KB slots an object, to $20000
 .assert SKY_TILES_LEN <= SKY_MAP_V - SKY_TILES_V, error, "sky tiles too long"
 .assert SKY_MAP_LEN = 64 * 32 * 2, error, "the sky map is not 64 x 32"
 .assert CAR_LEN = 3 * 2048, error, "three car patterns"
+FLAGS_V = $0AC00                ; the winner's flags, two 32x32 4-bit frames:
+P_FLAGS = FLAGS_V / 32          ; after the sky's tiles, before its map
+.assert SKY_TILES_V + SKY_TILES_LEN <= FLAGS_V, error, "the sky's tiles reach the flags"
+.assert FLAGS_LEN = 1024 .and FLAGS_V + FLAGS_LEN <= SKY_MAP_V, error, "the flags: two frames before the sky's map"
 
 P_CAR0  = CAR_V / 32            ; going straight, left half
 P_CARL  = CAR_V / 32 + 64       ; turning left: left half
@@ -5473,6 +5477,9 @@ mp_tick:
         lda #0
 :       sta joy
         jsr mp_nos
+        ldx stage                       ; the grip: its own stage's weather
+        ldy rwk,x
+        jsr wx_grip
         jsr physics
         lda #99                         ; (no clock in a race)
         sta tsec
@@ -5496,15 +5503,16 @@ mp_tick:
         lda gt + 1
         cmp #>RACER_SUM
         bne :++
-        lda #0
-        ldx #MAXCAR * CVN - 1
-:       eor cars,x
-        clc
-        adc #1
-        dex
-        bpl :-
+        lda #0                          ; (the sum of the records' bytes)
+        tax
+:       clc
+        adc cars,x
+        inx
+        cpx #MAXCAR * CVN
+        bne :-
         sta sumv
-        sta $D7FF
+        ora #$80                        ; (never 1: VICE's code at its cycle
+        sta $D7FF                       ; limit)
 :
 .endif
         ldx lcar                        ; (this machine's car back)
@@ -5652,6 +5660,7 @@ mp_cp:  lda nos_n
         sbc #1
         and #3
         sta fade_s
+        jsr mp_wx_show                  ; (the new stage's weather)
         lda stage
         bne @r
         ldy #15                         ; LAP n
@@ -6280,26 +6289,57 @@ mp_hud: jsr hud_tv
 p10_l:  .byte <1, <10, <100, <1000
 p10_h:  .byte >1, >10, >100, >1000
 
-; The winner's checkered flags beside the message, waving (WX_V, three
-; frames, one each 8 steps): drop entries 0 and 1 (weather_spr turned
-; them off earlier this step; a race is dry).
+; A race's weather (mp_new, after the dice): each stage's, by its chance
+; as a game alone's (weather_set), all at once from the race's dice, so
+; the same on every machine; then this machine's stage's shown.  The
+; grip is each car's own stage's (mp_tick).
+mp_wx:  ldx #3
+@s:     stx mk
+        lda #0
+        sta rwl,x
+        lda wx_stage,x
+        beq @put
+        jsr rand
+        ldx mk
+        cmp wx_chance,x
+        bcs @dry
+        jsr rand                        ; light, medium or heavy (0-2)
+        ldx mk
+        and #3
+        cmp #3
+        bne :+
+        lda #1
+:       sta rwl,x
+        lda wx_stage,x
+        bne @put
+@dry:   lda #0
+@put:   sta rwk,x
+        dex
+        bpl @s
+        ; falls into mp_wx_show
+; This machine's car's stage's weather on the screen (wkind, wlevel: the
+; drops, the road's colours).
+mp_wx_show:
+        ldx stage
+        lda rwl,x
+        sta wlevel
+        lda rwk,x
+        sta wkind
+        bne :+
+        jmp wx_road
+:       jmp wx_load
+
+; The winner's checkered flags beside the message, waving (FLAGS_V, two
+; frames, 8 steps each): drop entries 0 and 1 (weather_spr set them
+; earlier this step: two drops fewer in the rain).
 mp_flags:
         lda #0
         sta ptr
         ldy spt + 1
         iny
         sty ptr + 1
-        lda frame_c                     ; the frame: frame_c / 8 mod 3
-        lsr
-        lsr
-        lsr
-:       cmp #3
-        bcc :+
-        sbc #3
-        bcs :-
-:       asl                             ; * 16 patterns (512 bytes)
-        asl
-        asl
+        lda frame_c                     ; the frame: frame_c / 8 & 1, 16
+        and #8                          ; patterns (512 bytes) each
         asl
         sta t0
         ldx #15
@@ -6318,12 +6358,12 @@ mp_flags:
         rts
 FLAG_Y = 58
 flag_e: .byte <72, (>72 & 3) | VICX_SW_32 | VICX_SH_32, FLAG_Y, VICX_S_ON
-        .word P_WX
+        .word P_FLAGS
         .byte 7, 0
         .byte <296, (>296 & 3) | VICX_SW_32 | VICX_SH_32 | VICX_S_FLIPX, FLAG_Y, VICX_S_ON
-        .word P_WX
+        .word P_FLAGS
         .byte 7, 0
-.assert <P_WX + 32 < 256, error, "the flags' patterns: low byte + frame"
+.assert <P_FLAGS + 16 < 256, error, "the flags' patterns: low byte + frame"
 
 hud_tv: lda mp
         bne :+
@@ -6433,10 +6473,8 @@ mp_new: sta ncars
         jsr song_set
         XRAM_TO_VRAM SHADOW, SHADOW_V, SHADOW_LEN   ; (as nos_new: the font's
                                         ; glyphs 33-40 until then)
-        XRAM_TO_VRAM FLAGS, WX_V, FLAGS_LEN         ; (the winner's flags: dry,
-        lda #0                          ; so the weather's patterns are free)
-        sta wkind                       ; (dry)
-        jsr wx_road
+        XRAM_TO_VRAM FLAGS, FLAGS_V, FLAGS_LEN      ; (the winner's flags)
+        jsr mp_wx                       ; the race's weather
         lda #0
         jsr layout
         ldx #4                          ; LAP and POS on the HUD
@@ -7160,10 +7198,10 @@ net_row:
 :       rts
 
 ; t1:t0: a checksum of the cars.
-mp_sum: lda #0
-        sta t0
+mp_sum: lda #0                          ; (every byte of the records: more
+        sta t0                          ; than 128, so counted up)
         sta t1
-        ldx #MAXCAR * CVN - 1
+        tax
 :       lda t0
         eor cars,x
         clc
@@ -7173,8 +7211,9 @@ mp_sum: lda #0
         clc
         adc cars,x
         sta t1
-        dex
-        bpl :-
+        inx
+        cpx #MAXCAR * CVN
+        bne :-
         rts
 
 ; --- the command interface (from the arena) ---------------------------------------
@@ -8225,6 +8264,8 @@ wx_keys:
         beq wk_r
         ldx state
         cpx #ST_PLAY
+        bne wk_r
+        ldx mp                          ; (a race: the weather is everyone's)
         bne wk_r
         lsr
         bcc :+
@@ -9812,7 +9853,7 @@ txt_spr:
 
 txt_time:  SCR "TIME "                 ; (a race: LAP, POS; mp_new, mp_off)
 txt_stage: SCR "STAGE "
-txt_title: SCR "  RACER "
+txt_title: SCR " X-RACER"
 txt_kmh:   SCR " KMH"
 pal_sl:     .byte <PAL, <(PAL + 960), <(PAL + 2 * 960), <(PAL + 3 * 960)
 pal_sm:     .byte >PAL, >(PAL + 960), >(PAL + 2 * 960), >(PAL + 3 * 960)
@@ -9845,7 +9886,7 @@ mtpl2:      SCR " MUSIC          "               ; (the options)
             SCR " BACK           "
 mmax:       .byte 3, 4, 0               ; the last line: main, options, the lobby
 
-song_name:  SCR "RACER  SUNSET RUSH   COAST  NIGHT  MIRAGE NEON   STORM  VICTORYNONE   "
+song_name:  SCR "X-RACERSUNSET RUSH   COAST  NIGHT  MIRAGE NEON   STORM  VICTORYNONE   "
 txt_tv:     SCR "MANUAL OFF    ON     "
 ; where each line starts on the panel (32, 48 + 16 * line): its pattern
 ; and row; where each column is: its pattern (of three across) and byte
@@ -10233,6 +10274,8 @@ fint:       .res 2              ; ticks since the first did
 mlead:      .res 1              ; the leader's record (x CVN)
 mtrail:     .res 1              ; the last car's
 gap:        .res 3              ; mp_hud: the gap (z)
+rwk:        .res 4              ; a race's weather by stage (mp_wx): kind,
+rwl:        .res 4              ; and level
 mpz:        .res 3              ; (a place, for the world's tick)
 cp_b:       .res 1              ; the time this one gives
 msg_buf:    .res 16             ; a message made up (CHECKPOINT +nn)
