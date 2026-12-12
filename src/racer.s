@@ -5145,16 +5145,16 @@ tick_obj:
 
 ; --- the ghost ---------------------------------------------------------------------
 ; A game is recorded (every 16 ticks: the camera's place, 3 bytes, and the
-; car's across / 8) into one of two 4 KB buffers (the loader's, free once
-; the data is in), 1024 places: 5.4 minutes.  A game with a new best score
+; car's across / 8) into one of two 3 KB buffers (the loader's, free once
+; the data is in), 768 places: 4.1 minutes.  A game with a new best score
 ; becomes the ghost: in the next game from the same stage it drives again,
 ; in object GH (the panel's slot in the menu: so only in a game), between
 ; its places by the tick, a pale car (bank 15) that hits nothing.
 GH      = NOBJ - 1
 GH_A    = $6100
-GH_B    = $7100
-GH_MAX  = 1024
-.assert GH_B + GH_MAX * 4 <= __BSS_RUN__, error, "the ghost's buffers run into the variables"
+GH_B    = $6D00
+GH_MAX  = 768                   ; (a multiple of 256: gh_rec's test)
+.assert GH_A + GH_MAX * 4 <= GH_B .and GH_B + GH_MAX * 4 <= $7B00, error, "the ghost's buffers run into XCODE"
 
 ; Before a game: its dice (seed) from the ghost's game when there is a
 ; ghost from this stage (the same traffic and weather), else anew.
@@ -6113,7 +6113,8 @@ mp_place:
 
 ; The HUD in a race: the lap (for TIME's digits) and the place - 1 (for
 ; STAGE's).
-.ifndef RACER_PLAY                     ; (the autopilot's test builds: no NAME)
+.pushseg
+.segment "XCODE"                        ; (at $7B00, as loaded)
 ; NAME on the main lines: fire, and the name (hello's, sent when joining)
 ; is typed.
 name_go:
@@ -6403,17 +6404,7 @@ nm_show:
 ; REGISTER (the name) to the relay until its KEY comes (2 s at most): A 0
 ; the name is this machine's (the token in hello), 1 taken, 2 bad, 3 no
 ; relay.  Waits; the menu still.
-id_reg: lda handle_ok
-        bne :+
-        jsr net_slow
-        jsr net_open
-        php
-        jsr net_fast
-        plp
-        bcs @none
-:       lda #100
-        sta t0
-@send:  lda #'N'                        ; REGISTER: N, the name
+id_reg: lda #'N'                        ; REGISTER: N, the name
         sta cbuf + 4
         ldx #7
 :       lda HELLO_NAME,x
@@ -6422,7 +6413,39 @@ id_reg: lda handle_ok
         bpl :-
         lda #12
         sta cbuf
-        lda #NET_T
+        lda #'K'
+        jsr relay_ask
+        bcs @none
+        ldx #7                          ; KEY: status, token
+:       lda rbuf + 4,x
+        sta HELLO_TOK,x
+        dex
+        bpl :-
+        lda rbuf + 3
+        beq @r
+        cmp #1
+        beq @r
+        lda #2
+@r:     rts
+@none:  lda #3
+        rts
+
+; cbuf (its message from cbuf + 4, its length + 3 in cbuf) to the relay,
+; again now and then, until a reply of type A comes (2 s at most): carry
+; clear, the reply in rbuf; set: no relay.  Waits (the menu still).
+relay_ask:
+        sta rq_t
+        lda handle_ok
+        bne :+
+        jsr net_slow
+        jsr net_open
+        php
+        jsr net_fast
+        plp
+        bcs @none
+:       lda #100
+        sta rq_n
+@send:  lda #NET_T
         sta cbuf + 1
         lda #N_WRITE
         sta cbuf + 2
@@ -6447,26 +6470,17 @@ id_reg: lda handle_ok
         lda rbuf + 1
         bne @again
         lda rbuf + 2
-        cmp #'K'
+        cmp rq_t
         bne @again
-        ldx #7                          ; KEY: status, token
-:       lda rbuf + 4,x
-        sta HELLO_TOK,x
-        dex
-        bpl :-
-        lda rbuf + 3
-        beq @r
-        cmp #1
-        beq @r
-        lda #2
-@r:     rts
-@again: dec t0
+        clc
+        rts
+@again: dec rq_n
         beq @none
-        lda t0
+        lda rq_n
         and #15                         ; (again, now and then)
         beq @send
         bne @read
-@none:  lda #3
+@none:  sec
         rts
 c_read: .byte 5, NET_T, N_READ, 0, 250, 0
 
@@ -6543,7 +6557,269 @@ ktab:   .byte 1, 2, 0, 0, 0, 0, 0, 0                    ; DEL RETURN
         .byte 0, "PL-", 0, 0, 0, 0
         .byte 0, 0, 0, 0, 0, 0, 0, 0
         .byte "1", 0, 0, "2", 0, 0, "Q", 0
-.endif
+
+.segment "MPCODE"                       ; (XCODE is full)
+; --- MULTIPLAYER's lines, the lobby, the high scores -------------------------
+; menu_run for mopt 2 (the lobby), 3 (MULTIPLAYER: JOIN RACE, HIGH SCORES,
+; BACK), 4 (the high scores); A mopt, t0 what is newly pressed.  RUN/STOP
+; (or left) leaves each: the lobby (its join aborted) and the scores back
+; to MULTIPLAYER's lines, those to the main ones.
+mp_menu:
+        sta mk2
+        lda #$7F                        ; RUN/STOP: as left
+        jsr krow
+        and #$80
+        beq :+
+        lda #JOY_LEFT
+        ora t0
+        sta t0
+:       lda mk2
+        cmp #3
+        beq @sub
+        bcs @hs
+        lda t0                          ; the lobby: fire or left leaves it
+        and #JOY_FIRE | JOY_LEFT
+        beq @r
+        jmp net_quit
+@sub:   lda t0
+        and #JOY_LEFT
+        bne @main
+        lda t0
+        and #JOY_FIRE
+        beq @r
+        lda msel
+        bne :+
+        jmp net_join                    ; JOIN RACE
+:       cmp #1
+        bne @main
+        jmp hs_enter                    ; HIGH SCORES
+@main:  lda #0                          ; BACK: the main lines, on MULTIPLAYER
+        sta mopt
+        lda #1
+        sta msel
+        inc mdirty
+@r:     rts
+@hs:    lda t0                          ; the scores: up and down scroll them
+        and #JOY_FIRE | JOY_LEFT
+        bne @back
+        lda t0
+        and #JOY_UP
+        beq :+
+        lda hs_top
+        beq @r
+        dec hs_top
+        jmp hs_draw
+:       lda t0
+        and #JOY_DOWN
+        beq @r
+        lda hs_top
+        clc
+        adc #4
+        cmp hs_n
+        bcs @r
+        inc hs_top
+        jmp hs_draw
+@back:  lda #3                          ; MULTIPLAYER's lines, on HIGH SCORES
+        sta mopt
+        lda #1
+        sta msel
+        inc mdirty
+        rts
+
+; MULTIPLAYER on the main lines (fire): its own lines.
+mp_sub: lda #3
+        sta mopt
+        lda #0
+        sta msel
+        inc mdirty
+        rts
+
+; menu_draw's lines for mopt A (1-4) into mtxt: carry clear, they take the
+; cursor (the options', MULTIPLAYER's); set, as they are (mlob: the lobby's,
+; the scores').
+mp_tpl: ldx #79
+        cmp #1
+        beq @o
+        cmp #3
+        beq @m
+:       lda mlob,x
+        sta mtxt,x
+        dex
+        bpl :-
+        sec
+        rts
+@o:     lda mtpl2,x
+        sta mtxt,x
+        dex
+        bpl @o
+        clc
+        rts
+@m:     lda mtpl3,x
+        sta mtxt,x
+        dex
+        bpl @m
+        clc
+        rts
+mtpl3:  SCR " JOIN RACE      "
+        SCR " HIGH SCORES    "
+        SCR " BACK           "
+        SCR "                "
+        SCR "                "
+
+; HIGH SCORES: the relay's first page (10 players at most, QUERY: this
+; game, page 0, this name) on the panel, 4 at a time; no relay: said so.
+hs_enter:
+        lda #4
+        sta mopt
+        lda #0
+        sta hs_top
+        sta hs_n
+        lda #'Q'                        ; QUERY: Q, GAME, page, NAME
+        sta cbuf + 4
+        ldx #3
+:       lda hello + 2,x
+        sta cbuf + 5,x
+        dex
+        bpl :-
+        lda #0
+        sta cbuf + 9
+        ldx #7
+:       lda HELLO_NAME,x
+        sta cbuf + 10,x
+        dex
+        bpl :-
+        lda #17
+        sta cbuf
+        lda #'P'
+        jsr relay_ask
+        lda #$FF                        ; (no relay: hs_n $FF)
+        bcs :+
+        lda rbuf + 6                    ; PAGE: page, ranked (2), rows
+:       sta hs_n
+        ; falls into hs_draw
+; The scores' lines into mlob: a heading, then 4 players from hs_top
+; (rank, name, wins; this machine's name marked >).
+hs_draw:
+        inc mdirty
+        ldx #79
+        lda #$20
+:       sta mlob,x
+        dex
+        bpl :-
+        ldx #15
+:       lda hs_hdr,x
+        sta mlob,x
+        dex
+        bpl :-
+        ldy #0                          ; (none, or no relay: said so)
+        lda hs_n
+        beq :+
+        cmp #$FF
+        bne @rows
+        ldy #16
+:       ldx #15
+:       lda hs_say,y
+        sta mlob + 32,x
+        iny
+        dex
+        bpl :-
+        rts
+@rows:  lda #0
+        sta hs_l
+@ln:    lda hs_top
+        clc
+        adc hs_l
+        cmp hs_n
+        bcc :+
+        rts
+:       sta t0                          ; its row: rbuf + 7 + index * 18
+        asl
+        sta t1
+        asl
+        asl
+        asl
+        adc t1
+        adc #7
+        tay
+        ldx #0
+:       lda rbuf,y
+        sta hrow,x
+        iny
+        inx
+        cpx #18
+        bne :-
+        lda hs_l                        ; its line: (hs_l + 1) * 16
+        clc
+        adc #1
+        asl
+        asl
+        asl
+        asl
+        sta t2
+        tax
+        lda hrow + 1                    ; the rank (at most 99 shown)
+        beq :+
+        lda #99
+        .byte $2C
+:       lda hrow
+        jsr hs_2
+        lda t2
+        clc
+        adc #13
+        tax
+        lda hrow + 11                   ; the wins
+        bne :+
+        lda hrow + 10
+        .byte $2C
+:       lda #99
+        jsr hs_2
+        ldx t2
+        ldy #0                          ; the name; this machine's: >
+        sty t0
+:       lda hrow + 2,y
+        cmp HELLO_NAME,y
+        beq :+
+        inc t0
+:       and #$3F
+        bne :+
+        lda #$20
+:       sta mlob + 3,x
+        inx
+        iny
+        cpy #8
+        bne :---
+        lda t0
+        bne :+
+        ldx t2
+        lda #$3E                        ; >
+        sta mlob + 2,x
+:       inc hs_l
+        lda hs_l
+        cmp #4
+        bcs @end
+        jmp @ln
+@end:   rts
+; A (at most 99 shown) as two digits at mlob + X, a leading 0 a space.
+; Keeps X.
+hs_2:   cmp #100
+        bcc :+
+        lda #99
+:       stx t1
+        jsr two
+        pha
+        txa
+        ldx t1
+        cmp #$30
+        bne :+
+        lda #$20
+:       sta mlob,x
+        pla
+        sta mlob + 1,x
+        rts
+hs_hdr: SCR "   NAME      WIN"
+hs_say: SCR "  NO RACES YET  "
+        SCR "    NO RELAY    "
+.popseg
 
 ; A race's HUD (hud, each step): LAP n/N, POS n, and after it (text sprite
 ; 6, moved there: nos_hud) the gap in metres (about z / 41): + to the car
@@ -7157,8 +7433,9 @@ lob_line0:
 net_quit:
         lda #0
         sta nst
-        sta mopt
         sta msel
+        lda #3                          ; (MULTIPLAYER's lines)
+        sta mopt
         inc mdirty
         rts
 
@@ -7826,7 +8103,6 @@ pbank:   .byte 7, 8, 9, 10              ; the cars' colours: teal, red, yellow, 
 ; mirror images, copied into the turning pictures' slots while it shows.
 
 menu_run:
-.ifndef RACER_PLAY
         lda idone                       ; (VICX.ID: once, at the first menu)
         bne :+
         inc idone
@@ -7838,9 +8114,7 @@ menu_run:
 :       lda nedit                       ; (typing the name: only that)
         beq :+
         jmp name_ed
-:
-.endif
-        lda mprev                       ; what is new this step
+:       lda mprev                       ; what is new this step
         eor #$FF
         and stk
         sta t0
@@ -7871,11 +8145,7 @@ menu_run:
         beq :+
         cmp #2
         bcc @opts
-        lda t0                          ; the lobby: fire or left leaves it
-        and #JOY_FIRE | JOY_LEFT
-        bne @lq
-        rts
-@lq:    jmp net_quit
+        jmp mp_menu                     ; (the lobby, MULTIPLAYER's, the scores)
 :       txa                             ; the main lines: START GAME,
         bne :+                          ; MULTIPLAYER, OPTIONS, INFORMATION
         jmp @start
@@ -7886,7 +8156,7 @@ menu_run:
         and #JOY_FIRE
         bne @nj
         rts
-@nj:    jmp net_join
+@nj:    jmp mp_sub                      ; (JOIN RACE, HIGH SCORES, BACK)
 :       dex
         bne :+
         lda t0                          ; OPTIONS: their lines
@@ -7900,12 +8170,7 @@ menu_run:
 :       dex
         bne :+
         jmp info_enter
-:
-.ifndef RACER_PLAY
-        jmp name_go                     ; NAME: fire to type it
-.else
-        rts
-.endif
+:       jmp name_go                     ; NAME: fire to type it
 @opts:  txa                             ; the options: MUSIC, TURBO, VOLUME,
         bne :+                          ; GHOST, BACK
         jmp @stage
@@ -8050,17 +8315,8 @@ menu_draw:
         dex
         bpl :-
         bmi @cur
-@o:     cmp #2
-        beq @l
-:       lda mtpl2,x
-        sta mtxt,x
-        dex
-        bpl :-
-        bmi @cur
-@l:     lda mlob,x
-        sta mtxt,x
-        dex
-        bpl @l
+@o:     jsr mp_tpl                      ; (the others: carry set, no cursor)
+        bcc @cur
         jmp @diff
 @cur:   lda msel                        ; the cursor
         asl
@@ -8071,11 +8327,11 @@ menu_draw:
         lda #$3E                        ; >
         sta mtxt,x
         lda mopt                        ; (the options' values; the main
-        bne :+                          ; lines: the name)
-.ifndef RACER_PLAY
+        cmp #1                          ; lines: the name; MULTIPLAYER's:
+        beq :+                          ; none)
+        bcs @nd
         jsr name_show
-.endif
-        jmp @diff
+@nd:    jmp @diff
 :       lda msong                       ; the song's name: 7 characters
         asl
         asl
@@ -10378,7 +10634,8 @@ mtpl2:      SCR " MUSIC          "               ; (the options)
             SCR " VOLUME         "
             SCR " GHOST          "
             SCR " BACK           "
-mmax:       .byte 4, 4, 0               ; the last line: main, options, the lobby
+mmax:       .byte 4, 4, 0, 2, 0         ; the last line: main, options, the
+                                        ; lobby, MULTIPLAYER's, the scores
 
 song_name:  SCR "X-RACERSUNSET RUSH   COAST  NIGHT  MIRAGE NEON   STORM  VICTORYNONE   "
 txt_tv:     SCR "MANUAL OFF    ON     "
@@ -10597,6 +10854,12 @@ panel_ok:   .res 1              ; the panel is in its slots
 mdirty:     .res 1              ; the menu's lines to be drawn again
 nedit:      .res 1              ; the name being typed (NAME)
 uwait:      .res 1              ; uci_do's wait
+rq_t:       .res 1              ; relay_ask: the reply's type
+rq_n:       .res 1              ; and its tries
+hs_top:     .res 1              ; the scores: the first shown
+hs_n:       .res 1              ; how many ($FF: no relay)
+hs_l:       .res 1              ; the line being drawn
+hrow:       .res 18             ; the row being drawn
 nold:       .res 8              ; the name before typing
 idone:      .res 1              ; VICX.ID read
 nmsg:       .res 1              ; the relay's answer on the NAME line (NM_)
