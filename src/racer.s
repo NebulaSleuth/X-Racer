@@ -651,6 +651,7 @@ t_frz:  jmp t_frz
         bcc :+                          ; up after a slow step, not forever)
         lda #6
 :       sta dt
+        jsr net_step                    ; (the network, at the step's start)
 .ifdef RACER_STEP
         jsr step_start
 .endif
@@ -1145,6 +1146,8 @@ irq_a:
 irq_first:
         sta irq_sa
         stx irq_sx
+        lda #1                          ; (the road's lines: net_poll waits)
+        sta inroad
         lda ctrl_road
         sta VICX_CTRL
         lda #>(VICX_LAYER1 + VICX_L_SCROLLX)
@@ -1241,6 +1244,8 @@ ie_fld: lda nextl
 ; latched at the start of the next frame, where IRQ A takes the rest);
 ; then IRQ A.
 ie_last:
+        lda #0
+        sta inroad
         lda late                        ; NTSC: the table now, for line 0
         bne :+
         jsr send
@@ -3118,6 +3123,8 @@ rand:   lda seed                        ; an 8-bit LFSR
 :       sta seed
         rts
 
+.pushseg
+.segment "HICODE"                       ; (CODE is full)
 ; t1:t0 = 2.25 * Y:A (8.8): a speed's distance a frame, units.  Uses A, Y, t2.
 x25:    sta t0
         sty t1
@@ -3138,6 +3145,7 @@ x25:    sta t0
         adc t1
         sta t1
         rts
+.popseg
 
 ; --- the player ---------------------------------------------------------------------
 
@@ -5005,9 +5013,24 @@ TICK_HZ = 50
 
 ; X = this step's ticks (Z when none): 50 a second from dt frames; in a
 ; network race two a step of the relay's (net_ticks).
+.pushseg
+.segment "MPCODE"
+; The network at a step's start (the main loop), the raster above the
+; road: at 1 MHz the road's IRQs come late (its lines drawn shifted), so a
+; step begun late (the road's IRQs running) polls next time.
+net_step:
+        lda nst
+        beq :+
+        lda inroad
+        bne :+
+        jmp net_poll
+:       rts
+.popseg
+
 ticks:  lda nst
         beq ticks_n
-        jsr net_poll
+        lda joy                         ; (this step's stick: the next INPUT)
+        sta njoy
         lda nst
         cmp #NET_RACE
         bne ticks_n
@@ -6971,7 +6994,7 @@ send_input:
         and #$80
         beq :+
         lda #JOY_NOS
-:       ora joy                         ; (the stick this step: sticks, or a
+:       ora njoy                        ; (the stick last step: sticks, or a
         sta cbuf + 7                    ; test's autopilot)
         ldx #3
 :       lda sum_step,x
@@ -10257,6 +10280,8 @@ onmax:      .res 1              ; objects in use: OMENU behind the menu, else NO
 panel_ok:   .res 1              ; the panel is in its slots
 mdirty:     .res 1              ; the menu's lines to be drawn again
 nedit:      .res 1              ; the name being typed (NAME)
+inroad:     .res 1              ; the road's IRQs running (irq_first-ie_last)
+njoy:       .res 1              ; the stick for the next INPUT (ticks)
 nsgo:       .res 1              ; START came (on_start): cars nsa, this nsx
 nsa:        .res 1
 nsx:        .res 1
