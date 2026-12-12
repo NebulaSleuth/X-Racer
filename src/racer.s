@@ -54,8 +54,7 @@
 ; space (accelerate) and S (brake).  Nitro: fire tapped twice (let go,
 ; press again at once) or N; NOS on the HUD shows the charges (3 a game,
 ; one more a checkpoint).  P pauses (the picture stays) and goes on.
-; RUN/STOP asks QUIT GAME? Y/N (Y: back to the menu).  Test keys for the weather in a game: 1 none, 2 rain, 3 snow
-; (pressed again: light, medium, heavy in turn), 4 lightning (stage 4).
+; RUN/STOP asks QUIT GAME? Y/N (Y: back to the menu).
 ;
 ; Test builds (VICX_DEMO_DEFS; the exit code comes through VICE's
 ; -debugcart):
@@ -662,7 +661,6 @@ t_frz:  jmp t_frz
 .endif
         jsr set_spt
         PCALL sticks, 2
-        jsr wx_keys
         PCALL state_run, 3
         jsr q_run                       ; (RUN/STOP: quit?  Frozen while it asks)
         bcs q_frz
@@ -3804,7 +3802,6 @@ sticks:
         sta t2
         lda #0
         sta $DC02
-        jsr wx_keyrd                    ; (the weather's test keys)
 .ifndef RACER_PLAY
         lda t0
         and #$02
@@ -7502,10 +7499,6 @@ net_quit:
 ; does not keep up with the Ultimate's turbo (in turbo the socket did not
 ; open: no status came back), so the CPU slows for it (net_slow, net_fast).
 net_poll:
-.ifdef RACER_NDBG
-        lda $D012                       ; (test: the raster at the start)
-        sta ndbg_s
-.endif
         jsr net_slow
         jsr net_poll2
         jsr net_fast
@@ -7515,18 +7508,6 @@ net_poll:
         sta nread
         jsr on_read
 :
-.ifdef RACER_NDBG
-        lda $D012                       ; (test: lines at 1 MHz, the most;
-        sec                             ; polls that ended in the road)
-        sbc ndbg_s
-        cmp ndbg_m
-        bcc :+
-        sta ndbg_m
-:       lda inroad
-        beq :+
-        inc ndbg_o
-:       inc ndbg_n
-.endif
         lda nsgo                        ; START came: the race, at full speed
         beq :+
         lda #0
@@ -8977,8 +8958,7 @@ wx_init:
 
 ; The stage's weather (wx_stage, by its chance), light, medium or heavy.
 weather_set:
-        lda #0                          ; (no test lightning held over)
-        sta lforce
+        lda #0
 .ifdef RACER_DRY
         sta wkind                       ; (test: no weather)
         jmp wx_road
@@ -9062,79 +9042,6 @@ drop_new:
         sta pxh,x
 :       rts
 
-; The test keys from sticks' looks (t0 column 1, t2 column 7), A = 0.
-wx_keyrd:
-        sta wkeys                       ; the weather test keys 1-4:
-        lda t2                          ; 1 col 7 bit 0, 2 col 7 bit 3,
-        and #$01                        ; 3 col 1 bit 0, 4 col 1 bit 3
-        beq :+
-        lda #1
-        sta wkeys
-:       lda t2
-        and #$08
-        beq :+
-        lda wkeys
-        ora #2
-        sta wkeys
-:       lda t0
-        and #$01
-        beq :+
-        lda wkeys
-        ora #4
-        sta wkeys
-:       lda t0
-        and #$08
-        beq :+
-        lda wkeys
-        ora #8
-        sta wkeys
-:       rts
-
-; Test keys in a game (for trying the weather): 1 none, 2 rain, 3 snow
-; (again: light, medium, heavy in turn), 4 lightning (the night stage).
-wx_keys:
-        lda wkeys                       ; just gone down
-        tax
-        eor wk_was
-        stx wk_was
-        and wk_was
-        beq wk_r
-        ldx state
-        cpx #ST_PLAY
-        bne wk_r
-        ldx mp                          ; (a race: the weather is everyone's)
-        bne wk_r
-        lsr
-        bcc :+
-        lda #0                          ; 1: none
-        sta wkind
-        jmp wx_road
-:       lsr
-        bcc :+
-        lda #1                          ; 2: rain
-        bne wk_set
-:       lsr
-        bcc :+
-        lda #2                          ; 3: snow
-        bne wk_set
-:       lsr
-        bcc wk_r
-        lda #1                          ; 4: lightning
-        sta lforce
-wk_r:   rts
-wk_set: cmp wkind                       ; the same: its next level
-        bne :+
-        ldx wlevel
-        inx
-        cpx #3
-        bcc @lv
-        ldx #0
-        beq @lv
-:       sta wkind
-        ldx #0
-@lv:    stx wlevel
-        jmp wx_load
-
 ; Lightning in the night stage (stage 4): now and then (1 step in 80) its
 ; colours lit up (FLASH) for 2 steps, then back (PAL), not while a fade
 ; runs (descriptor 0, its source changed and run again).
@@ -9164,12 +9071,7 @@ lt_r:   rts
 @new:   lda stage
         cmp #3
         bne lt_r
-        lda lforce                      ; (the test key 4: one now)
-        beq :+
-        lda #0
-        sta lforce
-        beq @hit
-:       jsr vrand
+        jsr vrand
         cmp #3
         bcs lt_r
 @hit:   lda #5
@@ -10891,9 +10793,6 @@ wkind:      .res 1              ; the weather: 0 none, 1 rain, 2 snow
 wcnt:       .res 1
 wlevel:     .res 1              ; 0 light, 1 medium, 2 heavy
 lflash:     .res 1              ; steps of lightning left
-lforce:     .res 1              ; the test key 4: lightning now
-wkeys:      .res 1              ; the test keys 1-4 down (bits 0-3)
-wk_was:     .res 1              ; and the last look
 pxl:        .res NDROP          ; the drops: x
 pxh:        .res NDROP
 pyl:        .res NDROP          ; y + 32
@@ -10938,12 +10837,6 @@ nmsg:       .res 1              ; the relay's answer on the NAME line (NM_)
 nmsg_t:     .res 1              ; and its time
 inroad:     .res 1              ; the road's IRQs running (irq_first-ie_last)
 njoy:       .res 1              ; the stick for the next INPUT (ticks)
-.ifdef RACER_NDBG
-ndbg_s:     .res 1              ; (test: net_poll's start line, most lines,
-ndbg_m:     .res 1              ; polls in the road, polls)
-ndbg_o:     .res 1
-ndbg_n:     .res 1
-.endif
 nread:      .res 1              ; a READ's reply in rbuf, to be handled
 nsgo:       .res 1              ; START came (on_start): cars nsa, this nsx
 nsa:        .res 1
