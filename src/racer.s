@@ -321,7 +321,7 @@ eidx    = $45                   ; (IRQ) the next entry
 
 .code
 main:
-        lda #<__MPCODE_LOAD__           ; the multiplayer code to $9400
+        lda #<__MPCODE_LOAD__           ; the multiplayer code to $8F00
         sta ptr
         lda #>__MPCODE_LOAD__
         sta ptr + 1
@@ -4562,7 +4562,7 @@ project:
         rts
 
 .pushseg
-.segment "MPCODE"                       ; (copied to $9000 at the start)
+.segment "MPCODE"                       ; (copied to $8F00 at the start)
 ; Picture t1 (kind * 8 + size)'s entry into e_xl-e_dbl: from the object
 ; tables, or a spin's view's (OT_PSPIN on: sp_*, under the KERNAL, by
 ; (view - 1) * 8 + size).  Uses A, Y; keeps X.
@@ -5402,7 +5402,7 @@ ghost_upd:
 
 .segment "MPCODE"
 ; --- the race: 2-4 players ---------------------------------------------------------
-; (This code runs at $9400: MPCODE, copied there at the start.)
+; (This code runs at $8F00: MPCODE, copied there at the start.)
 
 ; A tick: the car's physics, or in a race every car's.
 ; A race: 2-4 cars on one course, each machine showing its own (lcar).
@@ -5996,12 +5996,21 @@ mp_finish:
         cpx lcar
         bne @n
         stx mk
-        ldy #15                         ; FINISHED nTH
+        lda finc                        ; FINISHED nTH (first: YOU WIN)
+        cmp #1
+        beq @win
+        ldy #15
 :       lda msg_fin,y
         sta msg_buf,y
         dey
         bpl :-
-        jsr mp_ord
+        bmi @ord
+@win:   ldy #15
+:       lda msg_win,y
+        sta msg_buf,y
+        dey
+        bpl :-
+@ord:   jsr mp_ord
         lda #<msg_buf
         ldx #>msg_buf
         jsr message
@@ -6083,6 +6092,189 @@ mp_place:
 
 ; The HUD in a race: the lap (for TIME's digits) and the place - 1 (for
 ; STAGE's).
+; A race's HUD (hud, each step): LAP n/N, POS n, and after it (text sprite
+; 6, moved there: nos_hud) the gap in metres (about z / 41): + to the car
+; behind when first, - to the car ahead.  Over the line: no gap, the
+; FINISHED message held up until the race ends.
+mp_hud: jsr hud_tv
+        ora #$30
+        sta HUDTXT + 4
+        lda #$2F                        ; /
+        sta HUDTXT + 5
+        lda #$30 + RACE_LAPS
+        sta HUDTXT + 6
+        ldx #3
+:       lda txt_lap,x
+        sta HUDTXT,x
+        lda txt_pos,x
+        sta HUDTXT + 8,x
+        dex
+        bpl :-
+        jsr mp_place
+        sta mk3
+        ora #$30
+        sta HUDTXT + 12
+        lda #$20
+        sta HUDTXT + 7
+        sta HUDTXT + 13
+        sta HUDTXT + 14
+        sta HUDTXT + 15
+        ldx #7
+:       sta HUDTXT + 48,x
+        dex
+        bpl :-
+        ldx lcar
+        lda fin,x
+        beq @gap
+        lda msg_t                       ; over the line: the message held
+        cmp #50
+        bcs :+
+        lda #50
+        sta msg_t
+:       rts
+@gap:   ldy car_ofs,x
+        lda cars + R_POS0,y
+        sta mpz
+        lda cars + R_POS1,y
+        sta mpz + 1
+        lda cars + R_POS2,y
+        sta mpz + 2
+        lda #$FF
+        sta gap
+        sta gap + 1
+        sta gap + 2
+        ldx #0
+@c:     cpx lcar
+        beq @n
+        ldy car_ofs,x
+        lda mk3
+        cmp #1
+        bne @ah
+        sec                             ; first: me - it
+        lda mpz
+        sbc cars + R_POS0,y
+        sta t0
+        lda mpz + 1
+        sbc cars + R_POS1,y
+        sta t1
+        lda mpz + 2
+        sbc cars + R_POS2,y
+        jmp @cmp
+@ah:    sec                             ; else: it - me
+        lda cars + R_POS0,y
+        sbc mpz
+        sta t0
+        lda cars + R_POS1,y
+        sbc mpz + 1
+        sta t1
+        lda cars + R_POS2,y
+        sbc mpz + 2
+@cmp:   bmi @n                          ; (the other way: not this one)
+        sta t2
+        lda t0                          ; nearer than the nearest yet?
+        cmp gap
+        lda t1
+        sbc gap + 1
+        lda t2
+        sbc gap + 2
+        bcs @n
+        lda t0
+        sta gap
+        lda t1
+        sta gap + 1
+        lda t2
+        sta gap + 2
+@n:     inx
+        cpx ncars
+        bne @c
+        lda gap + 2
+        cmp #$FF
+        bne :+
+        rts                             ; (none)
+:       ldy #5                          ; m = z / 32 * (1 - 1/4 + 1/32)
+:       lsr gap + 2
+        ror gap + 1
+        ror gap
+        dey
+        bne :-
+        lda gap
+        sta t0
+        lda gap + 1
+        sta t1
+        lsr gap + 1
+        ror gap
+        lsr gap + 1
+        ror gap
+        sec
+        lda t0
+        sbc gap
+        sta t0
+        lda t1
+        sbc gap + 1
+        sta t1
+        ldy #3
+:       lsr gap + 1
+        ror gap
+        dey
+        bne :-
+        clc
+        lda t0
+        adc gap
+        sta t0
+        lda t1
+        adc gap + 1
+        sta t1
+        lda t0                          ; at most 9999
+        cmp #<10000
+        lda t1
+        sbc #>10000
+        bcc :+
+        lda #<9999
+        sta t0
+        lda #>9999
+        sta t1
+:       lda #$2B                        ; + or -
+        ldy mk3
+        cpy #1
+        beq :+
+        lda #$2D
+:       sta HUDTXT + 48
+        ldy #1                          ; the digits, no leading zeros
+        lda #0
+        sta mk2
+        ldx #3
+@d:     lda #0
+        sta mk
+@s:     sec
+        lda t0
+        sbc p10_l,x
+        sta t2
+        lda t1
+        sbc p10_h,x
+        bcc @put
+        sta t1
+        lda t2
+        sta t0
+        inc mk
+        bne @s
+@put:   lda mk
+        ora mk2
+        bne :+
+        txa
+        bne @nd
+:       lda mk
+        ora #$30
+        sta HUDTXT + 48,y
+        iny
+        sta mk2
+@nd:    dex
+        bpl @d
+        lda #$0D                        ; M
+        sta HUDTXT + 48,y
+@r:     rts
+p10_l:  .byte <1, <10, <100, <1000
+p10_h:  .byte >1, >10, >100, >1000
+
 hud_tv: lda mp
         bne :+
         lda tsec
@@ -6189,7 +6381,8 @@ mp_new: sta ncars
         sta minfo
         jsr reset_run
         jsr song_set
-        lda #0
+        XRAM_TO_VRAM SHADOW, SHADOW_V, SHADOW_LEN   ; (as nos_new: the font's
+        lda #0                          ; glyphs 33-40 until then)
         sta wkind                       ; (dry)
         jsr wx_road
         lda #0
@@ -7029,6 +7222,7 @@ ord_a:   SCR "SNRT"                     ; 1ST 2ND 3RD 4TH
 ord_b:   SCR "TDDH"
 msg_lap:   SCR "      LAP n     "
 msg_fin:   SCR "  FINISHED 1ST  "
+msg_win:   SCR "   YOU WIN 1ST  "
 txt_lap:   SCR "LAP  "
 txt_pos:   SCR "POS   "
 txt_time0:  SCR "TIME "
@@ -8887,7 +9081,10 @@ sc_plo:  .byte $50, $00         ; a car 50, a truck 100
 sc_pmid: .byte $00, $01
 
 ; The HUD's score: six digits, under the SCORE label.
-sc_hud: lda #$20
+sc_hud: lda mp                          ; (a race: the gap there, mp_hud)
+        beq :+
+        rts
+:       lda #$20
         sta HUDTXT + 48
         sta HUDTXT + 49
         ldx #2
@@ -9217,14 +9414,18 @@ nos_hud:
         dey
         cpy #S_PANEL * 8
         bcs :-
-        lda mp                          ; (a race: no score, the places count)
-        beq :+
+        lda mp                          ; (a race: no score, the places count;
+        beq @nr                         ; text sprite 6 the gap, after POS)
         lda #0
         ldy #S_PANEL * 8 + VICX_S_YH
         sta (spt),y
-        ldy #6 * 8 + VICX_S_YH
+        ldy #6 * 8 + 3
+:       lda gap_spr - 6 * 8,y
         sta (spt),y
-:       lda nos_t
+        dey
+        cpy #6 * 8
+        bcs :-
+@nr:       lda nos_t
         beq @txt
         lda frame_c
         and #4
@@ -9276,7 +9477,11 @@ hud:    jsr nos_hud                     ; (nitro's charges)
         jsr menu_draw                   ; the menu's lines, on the panel
         jsr hint_upd                    ; and the hint under it
         jmp @chars
-@time:  jsr hud_tv                      ; (the clock, or in a race the lap)
+@time:  lda mp                          ; (a race: LAP, POS and the gap)
+        beq :+
+        jsr mp_hud
+        jmp @speed
+:       jsr hud_tv                      ; (the clock)
         jsr two
         stx HUDTXT + 5
         sta HUDTXT + 6
@@ -9346,8 +9551,6 @@ hud:    jsr nos_hud                     ; (nitro's charges)
         ldy #3
 :       lda txt_kmh,y
         sta HUDTXT + 27,y
-        lda txt_sc,y
-        sta HUDTXT + 48,y
         dey
         bpl :-
         jsr sc_hud                      ; the score: six digits
@@ -9559,7 +9762,6 @@ txt_time:  SCR "TIME "                 ; (a race: LAP, POS; mp_new, mp_off)
 txt_stage: SCR "STAGE "
 txt_title: SCR "  RACER "
 txt_kmh:   SCR " KMH"
-txt_sc:    SCR "    "                 ; (the score's label is its own sprite)
 pal_sl:     .byte <PAL, <(PAL + 960), <(PAL + 2 * 960), <(PAL + 3 * 960)
 pal_sm:     .byte >PAL, >(PAL + 960), >(PAL + 2 * 960), >(PAL + 3 * 960)
 pal_sh:     .byte ^PAL, ^(PAL + 960), ^(PAL + 2 * 960), ^(PAL + 3 * 960)
@@ -9676,6 +9878,7 @@ msg_cpb:   SCR " CHECKPOINT +nn "
 msg_over:  SCR "    TIME  UP    "
 msg_best:  SCR " NEW BEST SCORE "
 msg_air:   SCR "    BIG  AIR    "
+gap_spr:   .byte <208, VICX_SW_64 | VICX_SH_8, 6, VICX_S_ON
 shadow_e:  .byte <128, (>128 & 3) | VICX_SW_64 | VICX_SH_8, 0, VICX_S_ON
            .word P_SHADOW
            .byte VICX_S_8BIT | VICX_S_DOUBLE, 0
@@ -9977,6 +10180,7 @@ finc:       .res 1              ; cars finished
 fint:       .res 2              ; ticks since the first did
 mlead:      .res 1              ; the leader's record (x CVN)
 mtrail:     .res 1              ; the last car's
+gap:        .res 3              ; mp_hud: the gap (z)
 mpz:        .res 3              ; (a place, for the world's tick)
 cp_b:       .res 1              ; the time this one gives
 msg_buf:    .res 16             ; a message made up (CHECKPOINT +nn)
