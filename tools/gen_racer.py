@@ -1029,6 +1029,46 @@ def shadow():
     return bytes(out)
 
 
+def flags():
+    """The winner's checkered flag, three frames of its wave, 32x32 4-bit
+    in the car's bank: a pole on the left (a gold knob), the cloth pinned
+    to it, waving more toward its free end, black and white squares (the
+    white shaded grey where the cloth turns away), outlined."""
+    out = []
+    for k in range(3):
+        img = [[0] * 32 for _ in range(32)]
+        ph = k * 2 * math.pi / 3
+        for x in range(4, 31):                      # the cloth, column by column
+            u = (x - 4) / 26
+            dy = 2.6 * u * math.sin(2 * math.pi * 1.1 * u - ph)
+            slope = math.cos(2 * math.pi * 1.1 * u - ph)
+            top = 5 + dy
+            for y in range(32):
+                v = (y + 0.5 - top) / 17
+                if not 0 <= v < 1:
+                    continue
+                sq = (int(u * 6.5) + int(v * 4)) & 1
+                if sq:
+                    img[y][x] = O
+                else:
+                    img[y][x] = GREY if slope * u > 0.35 else (CHR if slope * u > 0.1 else WHT)
+        for y in range(3, 31):                      # the pole
+            img[y][2] = CHR
+            img[y][3] = GREY
+        img[2][2] = img[2][3] = GLD
+        img[1][2] = GLL
+        src = [row[:] for row in img]               # the outline
+        for y in range(32):
+            for x in range(32):
+                if src[y][x]:
+                    continue
+                if any(0 <= x + dx < 32 and 0 <= y + dy < 32 and src[y + dy][x + dx]
+                       for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                    img[y][x] = O
+        out.append(img)
+    return out
+
+
 def bolt():
     """A lightning bolt, 16x64 in the car's bank (shown at double width):
     a jagged white core in zigzag strokes with a pale glow, from the
@@ -1289,6 +1329,8 @@ def main():
     open(os.path.join(out, "racer_bolt.bin"), "wb").write(
         pack4([v for row in bolt() for v in row], 7))
     open(os.path.join(out, "racer_shadow.bin"), "wb").write(shadow())
+    open(os.path.join(out, "racer_flags.bin"), "wb").write(
+        b"".join(pack4([v for row in img for v in row], 7) for img in flags()))
     open(os.path.join(out, "racer_wx.bin"), "wb").write(
         b"".join(pack4([v for row in img for v in row], 7) for img in weather()))
     pimg, corner, edge = panel()

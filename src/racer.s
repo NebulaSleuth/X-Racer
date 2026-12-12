@@ -321,7 +321,7 @@ eidx    = $45                   ; (IRQ) the next entry
 
 .code
 main:
-        lda #<__MPCODE_LOAD__           ; the multiplayer code to $8F00
+        lda #<__MPCODE_LOAD__           ; the multiplayer code to $8E00
         sta ptr
         lda #>__MPCODE_LOAD__
         sta ptr + 1
@@ -4562,7 +4562,7 @@ project:
         rts
 
 .pushseg
-.segment "MPCODE"                       ; (copied to $8F00 at the start)
+.segment "MPCODE"                       ; (copied to $8E00 at the start)
 ; Picture t1 (kind * 8 + size)'s entry into e_xl-e_dbl: from the object
 ; tables, or a spin's view's (OT_PSPIN on: sp_*, under the KERNAL, by
 ; (view - 1) * 8 + size).  Uses A, Y; keeps X.
@@ -5402,7 +5402,7 @@ ghost_upd:
 
 .segment "MPCODE"
 ; --- the race: 2-4 players ---------------------------------------------------------
-; (This code runs at $8F00: MPCODE, copied there at the start.)
+; (This code runs at $8E00: MPCODE, copied there at the start.)
 
 ; A tick: the car's physics, or in a race every car's.
 ; A race: 2-4 cars on one course, each machine showing its own (lcar).
@@ -6131,6 +6131,11 @@ mp_hud: jsr hud_tv
         bcs :+
         lda #50
         sta msg_t
+:       ldx lcar                        ; (first: the flags)
+        lda fin,x
+        cmp #1
+        bne :+
+        jmp mp_flags
 :       rts
 @gap:   ldy car_ofs,x
         lda cars + R_POS0,y
@@ -6275,6 +6280,51 @@ mp_hud: jsr hud_tv
 p10_l:  .byte <1, <10, <100, <1000
 p10_h:  .byte >1, >10, >100, >1000
 
+; The winner's checkered flags beside the message, waving (WX_V, three
+; frames, one each 8 steps): drop entries 0 and 1 (weather_spr turned
+; them off earlier this step; a race is dry).
+mp_flags:
+        lda #0
+        sta ptr
+        ldy spt + 1
+        iny
+        sty ptr + 1
+        lda frame_c                     ; the frame: frame_c / 8 mod 3
+        lsr
+        lsr
+        lsr
+:       cmp #3
+        bcc :+
+        sbc #3
+        bcs :-
+:       asl                             ; * 16 patterns (512 bytes)
+        asl
+        asl
+        asl
+        sta t0
+        ldx #15
+        ldy #(S_DROP - 32) * 8 + 15
+:       lda flag_e,x
+        cpx #4                          ; (the pattern's low byte: + frame)
+        beq @p
+        cpx #12
+        bne @s
+@p:     clc
+        adc t0
+@s:     sta (ptr),y
+        dey
+        dex
+        bpl :-
+        rts
+FLAG_Y = 58
+flag_e: .byte <72, (>72 & 3) | VICX_SW_32 | VICX_SH_32, FLAG_Y, VICX_S_ON
+        .word P_WX
+        .byte 7, 0
+        .byte <296, (>296 & 3) | VICX_SW_32 | VICX_SH_32 | VICX_S_FLIPX, FLAG_Y, VICX_S_ON
+        .word P_WX
+        .byte 7, 0
+.assert <P_WX + 32 < 256, error, "the flags' patterns: low byte + frame"
+
 hud_tv: lda mp
         bne :+
         lda tsec
@@ -6382,7 +6432,9 @@ mp_new: sta ncars
         jsr reset_run
         jsr song_set
         XRAM_TO_VRAM SHADOW, SHADOW_V, SHADOW_LEN   ; (as nos_new: the font's
-        lda #0                          ; glyphs 33-40 until then)
+                                        ; glyphs 33-40 until then)
+        XRAM_TO_VRAM FLAGS, WX_V, FLAGS_LEN         ; (the winner's flags: dry,
+        lda #0                          ; so the weather's patterns are free)
         sta wkind                       ; (dry)
         jsr wx_road
         lda #0
