@@ -52,15 +52,19 @@ or `tools/`, and the working tree is clean and pushed.
 
 ## Release checklist
 
-- [ ] Set `RACER_RELAY` to the public Relay's `host:port`. The default,
-      `192.168.1.181:6465`, is on the author's home network.
-- [ ] Build from a clean clone (`git clone --recursive`, then
+- [x] Set `RACER_RELAY` to the public Relay's `host:port`: the default
+      is now `arena.nebulasleuth.com:6465`, and a `VICX.RLY` file on the
+      Ultimate overrides it without a new build (see README).
+- [x] Build from a clean clone (`git clone --recursive`, then
       `python build.py` in `src/`) with the `VICX_*` variables set, so the
-      `D:\Repos\...` defaults are not relied on.
+      `D:\Repos\...` defaults are not relied on. Done 2026-12-12 at
+      `b5cf3a9`: the kit came from GitHub at v0.1.0, `racer.prg`, `.reu`
+      and `.d64` were byte-identical to the working tree's, and
+      `build.py --check` showed the menu.
 - [ ] Tag `v1.0` and attach `src/build/racer.prg`, `racer.reu`,
       `racer.d64` and `racer.mgl` (`src/build/` is git-ignored).
-- [ ] Pin the `kit` submodule to a tagged vicx-kit release (it is on
-      v0.1.0 now).
+- [x] Pin the `kit` submodule to a tagged vicx-kit release: it is at
+      `c8a88e8`, the commit vicx-kit's `v0.1.0` tag names on GitHub.
 
 ## Where things are
 
