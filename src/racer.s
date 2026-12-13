@@ -6355,6 +6355,11 @@ id_cmd: tax
 id_open:
         lda #$01
 id_opn: sta c_ido + 3
+        lda #<c_ido
+        ldy #>c_ido
+; The file of the open command A:Y opened, in those places in turn.
+f_open: sta fopen
+        sty fopen + 1
         lda #0
         sta mk2
 @dir:   ldx mk2
@@ -6362,8 +6367,8 @@ id_opn: sta c_ido + 3
         ldy id_dh,x
         jsr id_cmd
         bcs @next
-        lda #<c_ido
-        ldy #>c_ido
+        lda fopen
+        ldy fopen + 1
         jsr id_cmd
         bcc @r
 @next:  inc mk2
@@ -6554,6 +6559,159 @@ id_save:
         ldy #>c_idc
         jmp id_cmd
 
+; --- the relay: VICX.RLY, every VIC-X game's ------------------------------
+; VICX.RLY, where VICX.ID is looked for: one line of ASCII text, the relay
+; as host[:port] (arena.nebulasleuth.com:6465, 192.168.1.200), made on a
+; PC; c_open's host and port then come from it. Read once at the start,
+; after VICX.ID. A file that is missing, or not such a line (a host of
+; 1-63 characters, a port of 1-65535), leaves the built-in relay.
+RLY_MAX = 80                            ; the bytes read
+rly_load:
+        lda #<c_rlo
+        ldy #>c_rlo
+        jsr f_open
+        bcs @cl
+        lda #0
+        sta rlen
+        lda #<c_rlr                     ; (judged by its bytes, as VICX.ID)
+        ldy #>c_rlr
+        jsr id_cmd
+        jsr rly_parse
+@cl:    lda #<c_idc
+        ldy #>c_idc
+        jmp id_cmd
+
+; rbuf (rlen bytes) as host[:port] into c_open, or nothing changed.
+rly_parse:
+        ldx #0
+        lda rlen                        ; (a UTF-8 mark at the start: passed)
+        cmp #3
+        bcc @sp
+        lda rbuf
+        cmp #$EF
+        bne @sp
+        lda rbuf + 1
+        cmp #$BB
+        bne @sp
+        lda rbuf + 2
+        cmp #$BF
+        bne @sp
+        ldx #3
+@sp:    cpx rlen                        ; spaces and tabs before it: passed
+        bcs @b1
+        lda rbuf,x
+        cmp #' '
+        beq :+
+        cmp #9
+        bne @host
+:       inx
+        bne @sp
+@host:  stx rl_s
+@hc:    cpx rlen                        ; the host: to ":", a space or a
+        bcs @hend                       ; control character, or the end
+        lda rbuf,x
+        cmp #':'
+        beq @hend
+        cmp #'!'
+        bcc @hend
+        cmp #$7F
+        bcs @b1
+        inx
+        bne @hc                         ; (always: rlen is at most RLY_MAX)
+@b1:    rts
+@hend:  txa
+        sec
+        sbc rl_s
+        beq @b1
+        cmp #RLY_HOST + 1
+        bcs @b1
+        sta rl_n
+        lda #<RELAY_PORT                ; no port: the built-in one
+        sta rl_p
+        lda #>RELAY_PORT
+        sta rl_p + 1
+        cpx rlen
+        bcs @nop
+        lda rbuf,x
+        cmp #':'
+        beq @port
+@nop:   jmp @ok
+@port:  lda #0                          ; the port: digits, to a space or a
+        sta rl_p                        ; control character, or the end
+        sta rl_p + 1
+        inx
+        cpx rlen
+        bcs @bad
+        lda rbuf,x
+        cmp #'!'
+        bcc @bad
+@pd:    cpx rlen
+        bcs @pend
+        lda rbuf,x
+        cmp #'!'
+        bcc @pend
+        sec
+        sbc #'0'
+        cmp #10
+        bcs @bad
+        pha
+        asl rl_p                        ; rl_p * 10 + the digit, to 65535
+        rol rl_p + 1
+        bcs @badp
+        lda rl_p
+        sta rl_q
+        lda rl_p + 1
+        sta rl_q + 1
+        asl rl_p
+        rol rl_p + 1
+        bcs @badp
+        asl rl_p
+        rol rl_p + 1
+        bcs @badp
+        lda rl_p
+        clc
+        adc rl_q
+        sta rl_p
+        lda rl_p + 1
+        adc rl_q + 1
+        sta rl_p + 1
+        bcs @badp
+        pla
+        clc
+        adc rl_p
+        sta rl_p
+        bcc :+
+        inc rl_p + 1
+        beq @bad
+:       inx
+        bne @pd
+@badp:  pla
+@bad:   rts
+@pend:  lda rl_p
+        ora rl_p + 1
+        beq @bad
+@ok:    ldy #0                          ; into c_open
+        ldx rl_s
+:       lda rbuf,x
+        sta c_host,y
+        inx
+        iny
+        cpy rl_n
+        bne :-
+        lda #0
+        sta c_host,y
+        tya
+        clc
+        adc #5                          ; NET_T, N_UDP, the port, the 0
+        sta c_open
+        lda rl_p
+        sta c_open + 3
+        lda rl_p + 1
+        sta c_open + 4
+        rts
+
+c_rlo:  .byte 11, 1, $02, $01, "VICX.RLY" ; open to read
+c_rlr:  .byte 4, 1, $04, RLY_MAX, 0     ; read
 c_idh:  .byte 2, 1, $17                 ; DOS: the home folder
 c_ido:  .byte 10, 1, $02, $01, "VICX.ID" ; open (to read / to write anew)
 c_idr:  .byte 4, 1, $04, 16, 0          ; read 16
@@ -8133,9 +8291,11 @@ uci_collect:                            ; the reply (up to 255 bytes) -> rbuf, r
 @idle:  rts
 
 c_ident: .byte 2, NET_T, $01
-c_open:  .byte c_open_end - c_open - 1, NET_T, N_UDP, <RELAY_PORT, >RELAY_PORT
-         .byte RELAY_HOST, 0
-c_open_end:
+RLY_HOST = 63                           ; a relay's host, at most (VICX.RLY)
+.assert .strlen(RELAY_HOST) >= 1 .and .strlen(RELAY_HOST) <= RLY_HOST, error, "RELAY_HOST: 1-63 characters"
+c_open:  .byte .strlen(RELAY_HOST) + 5, NET_T, N_UDP, <RELAY_PORT, >RELAY_PORT
+c_host:  .byte RELAY_HOST, 0            ; (VICX.RLY's, if there is one)
+         .res RLY_HOST - .strlen(RELAY_HOST), 0
 .macro PADSTR text, n                   ; ASCII, padded with $00 to n bytes
 .if .strlen(text) > 0
         .byte text
@@ -8195,6 +8355,7 @@ menu_run:
         bne :+
         inc idone
         jsr id_load
+        jsr rly_load
 :       lda nmsg_t                      ; (the relay's answer shown a while)
         beq :+
         dec nmsg_t
@@ -10868,6 +11029,11 @@ hs_l:       .res 1              ; the line being drawn
 hrow:       .res 18             ; the row being drawn
 nold:       .res 8              ; the name before typing
 idone:      .res 1              ; VICX.ID read
+fopen:      .res 2              ; f_open: the open command
+rl_s:       .res 1              ; rly_parse: the host's start,
+rl_n:       .res 1              ; its length,
+rl_p:       .res 2              ; the port,
+rl_q:       .res 2              ; the port * 2
 nmsg:       .res 1              ; the relay's answer on the NAME line (NM_)
 nmsg_t:     .res 1              ; and its time
 inroad:     .res 1              ; the road's IRQs running (irq_first-ie_last)

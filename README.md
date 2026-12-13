@@ -56,6 +56,14 @@ The network race needs the Relay, a separate server:
 [Relay](https://github.com/NebulaSleuth/Relay). The game finds it at the
 address built in (see Building); nothing of the Relay is in this repo.
 
+`VICX.RLY` changes the relay without a new build. It is a plain text file
+holding one line, `host[:port]`: for example `192.168.1.200` or
+`arena.nebulasleuth.com:6465`. Make it in Notepad and put it where
+`VICX.ID` is looked for: the root of `/SD`, `/Usb0` or `/Usb1`, else the
+Ultimate's home folder. Every VIC-X game reads it once at the start. The
+host is 1-63 characters, and the port is 1-65535, with the built-in port
+if it's left out. A missing or malformed file means the built-in relay.
+
 ## Building
 
 Clone with the kit: `git clone --recursive`, or `git submodule update --init`
@@ -81,7 +89,7 @@ The toolchain is found through environment variables:
 | `VICX_DEMO_DEFS` | `ca65` symbols for the test builds in `src/racer.s`'s header | none |
 
 The network race is set at build time: `RACER_RELAY` (the Relay's
-`host:port`, default `192.168.1.181:6465`), `RACER_NAME` (default `C64`),
+`host:port`, default `arena.nebulasleuth.com:6465`), `RACER_NAME` (default `C64`),
 `RACER_GROUP` and `RACER_TOKEN` (16 hex digits; none: a guest).
 
 All of the art (the road, the sky and mountains, the cars, the roadside

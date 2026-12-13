@@ -153,5 +153,5 @@ repo runs the same protocol against fake players.
 
 ## Also pending (ask the owner first)
 
-- `src/build.py`'s `RACER_RELAY` still defaults to `192.168.1.181:6465`;
-  for the hosted relay it becomes `arena.nebulasleuth.com:6465`.
+- Done: `RACER_RELAY` now defaults to `arena.nebulasleuth.com:6465`, and
+  `VICX.RLY` (README) overrides it without a new build.

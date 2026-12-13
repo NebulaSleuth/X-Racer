@@ -84,10 +84,10 @@ def racer_files():
     (BUILD / "racer_music.bin").write_bytes(bytes(data))
     racer_tables(BUILD / "racer" / "tables.inc")
     npages, nhints = racer_info()
-    # the network race: the relay (RACER_RELAY host:port, the arena's
-    # relay on this PC by default), the player's name, group and token
+    # the network race: the relay (RACER_RELAY host:port, the hosted
+    # relay arena.nebulasleuth.com by default), the player's name, group and token
     # (RACER_NAME, RACER_GROUP, RACER_TOKEN: 16 hex digits; none: a guest)
-    host, port = os.environ.get("RACER_RELAY", "192.168.1.181:6465").rsplit(":", 1)
+    host, port = os.environ.get("RACER_RELAY", "arena.nebulasleuth.com:6465").rsplit(":", 1)
     name = os.environ.get("RACER_NAME", "C64").upper()[:8]
     group = os.environ.get("RACER_GROUP", "").upper()[:4]
     token = bytes.fromhex(os.environ.get("RACER_TOKEN", "")) or bytes(8)
