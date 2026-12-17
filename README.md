@@ -30,7 +30,9 @@ car slows down; a rival car hit halves the speed and pushes the car
 aside; a roadside object hit spins it. At 0, TIME UP, and it drives itself
 again. Nitro: tap fire twice, or press N; 3 charges a game and one more at
 each checkpoint. The weather (rain or snow, a wet road, oil and ice)
-changes the grip. OPTIONS on the menu sets MUSIC, TURBO, VOLUME and
+changes the grip. A jump scores 100; a long one, BIG AIR, 1000 and 500
+more for each fifth of a second longer in the air (5000 at most), shown on
+the message. OPTIONS on the menu sets MUSIC, TURBO, VOLUME and
 GHOST (off by default; on, the best game drives again as a ghost in the
 next game from its stage). The course (`RACER_STAGES` in `src/build.py`) is 52 segments of a
 curve, a slope (rounded off into a grade for each 1024-unit block) and
@@ -41,7 +43,10 @@ RACE goes to the Relay's lobby for the game `RACR` (2-4 players:
 a countdown once two are in, at once with four; RUN/STOP leaves). Each
 C64 runs the whole race in lockstep, 25 steps a second, from the
 relay's rows of sticks; a race is 2 laps from a 2x2 grid, with the
-stage's weather. The finish says the points (10, 6, 4, 3 by place; a
+stage's weather. The seven cars and trucks of the traffic are shared out
+among the cars a player drives (not the Relay's bots), each coming back
+ahead of its own car once no player can see it, so a player far ahead
+of the others still meets as much of it as in a game alone. The finish says the points (10, 6, 4, 3 by place; a
 car still racing when the race ends, 30 s after the first, is placed
 by distance), which the relay records with a podium count for
 registered names. HIGH SCORES is the relay's first page for `RACR`
@@ -61,8 +66,8 @@ relay's address under it: TURN UCI ON (the command interface is off),
 CONNECTING (and the try, 2 or 3, while the socket opens and the host's
 name is looked up), CANNOT CONNECT (the socket did not open; the
 Ultimate's own status on the last line), JOINING RELAY, then NO REPLY
-and the seconds once the relay has said nothing for 5 s (a WRITE that
-failed: its status on the last line). The first answer from the relay
+and the seconds once the relay has said nothing for 5 s. The first
+answer from the relay
 replaces them with the lobby.
 
 `VICX.RLY` changes the relay without a new build. It is a plain text file

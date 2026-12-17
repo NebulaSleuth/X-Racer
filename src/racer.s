@@ -5779,9 +5779,9 @@ mp_hits:
 :       rts
 
 ; The world's tick: the traffic drives; objects placed ahead of the leader
-; (its place in pos0-2 for spawn, hz_spawn and ahead: the car variables
-; are this machine's again after it); behind the last car a rival comes
-; back ahead, the rest go.
+; (its place in pos0-2 for spawn, hz_spawn; mp_rv's car's for ahead: the
+; car variables are this machine's again after it), gone behind the last
+; car; a rival comes back ahead of its own car (mp_rv).
 mp_world:
         ldx #NRIV - 1
 @r:     lda o_spdl,x
@@ -5822,7 +5822,11 @@ mp_world:
         dex
 @o:     lda o_act,x
         beq @n
-        sec
+        cpx #NRIV                       ; (the traffic: mp_rv)
+        bcs :+
+        jsr mp_rv                       ; (keeps X)
+        jmp @n
+:       sec
         lda o_z0,x
         sbc mpz
         sta zb
@@ -5833,18 +5837,8 @@ mp_world:
         sbc mpz + 2
         beq @near
         bpl @n
-        cpx #NRIV
-        bcs @gone
-        cmp #$FF
-        bne @back
-        lda zb + 1
-        cmp #$F0
-        bcs @n
-@back:  jsr ahead                       ; (keeps X)
-        jmp @n
-@near:  cpx #NRIV
-        bcc @n
-        lda zb
+        bmi @gone
+@near:  lda zb
         cmp #<(ZNEAR - 128)
         lda zb + 1
         sbc #>(ZNEAR - 128)
@@ -5857,6 +5851,99 @@ mp_world:
 @n:     dex
         bpl @o
         rts
+
+.pushseg
+.segment "WXCODE"                       ; (MPCODE and XCODE are full; with
+                                        ; the traffic's code, at $B200)
+; Rival X in a race: the traffic is shared out among the cars someone
+; drives (mp_isp: not a bot's, which no one watches), X mod their number
+; the one it belongs to. In sight of one of them (4096 behind it to $4800
+; ahead, where ahead places it) it stays; else, once behind its own car,
+; it comes back ahead of that car. (Before: back ahead of the leader only
+; when behind the last car, so with the cars far apart it was spread over
+; the gap: little of it near a player well ahead of a bot.) Keeps X.
+mp_rv:  lda #0
+        sta mrn                         ; (the cars someone drives)
+        tay
+@c:     jsr mp_isp
+        bne @nx
+        inc mrn
+        sty mrc
+        lda car_ofs,y
+        tay
+        sec
+        lda o_z0,x
+        sbc cars + R_POS0,y
+        lda o_z1,x
+        sbc cars + R_POS1,y
+        sta t1
+        lda o_z2,x
+        sbc cars + R_POS2,y
+        beq @fwd
+        cmp #$FF                        ; behind, less than 64K: in sight from
+        bne @ns                         ; 4096 behind
+        lda t1
+        cmp #$F0
+        bcs @r
+        bcc @ns
+@fwd:   lda t1                          ; ahead: in sight to $4800
+        cmp #$48
+        bcc @r
+@ns:    ldy mrc
+@nx:    iny
+        cpy ncars
+        bne @c
+        lda mrn                         ; in sight of none: its car, the
+        beq @r                          ; (X mod mrn)th of them
+        txa
+:       cmp mrn
+        bcc :+
+        sbc mrn
+        bcs :-
+:       sta mrc
+        ldy #$FF
+:       iny
+        jsr mp_isp
+        bne :-
+        dec mrc
+        bpl :-
+        lda car_ofs,y
+        tay
+        sec                             ; behind it?
+        lda o_z0,x
+        sbc cars + R_POS0,y
+        lda o_z1,x
+        sbc cars + R_POS1,y
+        lda o_z2,x
+        sbc cars + R_POS2,y
+        bpl @r
+        lda cars + R_POS0,y             ; ahead of it again
+        sta pos0
+        lda cars + R_POS1,y
+        sta pos1
+        lda cars + R_POS2,y
+        sta pos2
+        jmp ahead
+@r:     rts
+m_nouci:   SCR " TURN UCI ON    "      ; (the lobby's: MPCODE is full)
+.popseg
+.pushseg
+.segment "CODE"
+m_nonet:   SCR " CANNOT CONNECT "      ; (the lobby's: MPCODE is full)
+.popseg
+
+.pushseg
+.segment "XCODE"                        ; (WXCODE is full)
+; Car Y is someone's (Z set): in a network race one the relay gives no
+; bot's stick (mbt), else this machine's (the others: bots). Keeps X, Y.
+mp_isp: lda nst
+        cmp #NET_RACE
+        bne :+
+        lda mbt,y
+        rts
+:       cpy lcar
+        rts
+.popseg
 
 ; mlead, mtrail: the records (offsets) of the car furthest on and the last.
 mp_ends:
@@ -7324,11 +7411,13 @@ mp_flags:
         dex
         bpl :-
         rts
-FLAG_Y = 58
-flag_e: .byte <72, (>72 & 3) | VICX_SW_32 | VICX_SH_32, FLAG_Y, VICX_S_ON
+FLAG_Y = 58                             ; (the message: x 64-319, y 70)
+FLAG_L = 64 - 6 - 32                    ; 6 pixels clear of it each side
+FLAG_R = 320 + 6
+flag_e: .byte <FLAG_L, (>FLAG_L & 3) | VICX_SW_32 | VICX_SH_32, FLAG_Y, VICX_S_ON
         .word P_FLAGS
         .byte 7, 0
-        .byte <296, (>296 & 3) | VICX_SW_32 | VICX_SH_32 | VICX_S_FLIPX, FLAG_Y, VICX_S_ON
+        .byte <FLAG_R, (>FLAG_R & 3) | VICX_SW_32 | VICX_SH_32 | VICX_S_FLIPX, FLAG_Y, VICX_S_ON
         .word P_FLAGS
         .byte 7, 0
 .assert <P_FLAGS + 16 < 256, error, "the flags' patterns: low byte + frame"
@@ -7580,8 +7669,8 @@ NET_RACE = 2
 ; address under the first line; CONNECTING (drawn at once: the open
 ; waits, a host's name looked up), and the try (2, 3); JOINING RELAY;
 ; NO REPLY and the seconds when the relay has said nothing for NOREPLY_S
-; (net_wait).  An open or a WRITE that failed: the Ultimate's status on
-; the last line.
+; (net_wait).  An open that failed: the Ultimate's status on the last
+; line.
 NOREPLY_S = 5
 net_join:
         lda #2                          ; the lobby's lines on the panel
@@ -7685,6 +7774,8 @@ net_open:
         sec
         rts
 
+.pushseg
+.segment "XCODE"                        ; (MPCODE is full)
 ; The lobby's lines 1-4 cleared.
 lob_clear:
         ldx #63
@@ -7695,8 +7786,9 @@ lob_clear:
         inc mdirty
         rts
 
-.pushseg
-.segment "XCODE"                        ; (MPCODE is full)
+m_conn:    SCR " CONNECTING     "      ; (the try at 12)
+m_norep:   SCR " NO REPLY   00S "      ; (the seconds at 12)
+
 ; A status of the Ultimate's at Y:X (ASCII, ended by 0: sbuf, wst) on the
 ; lobby's last line, as much as fits.
 lob_stat:
@@ -7772,8 +7864,7 @@ pdec_h:  .byte >10000, >1000, >100, >10, >1
 .popseg
 
 ; Each step in the lobby (net_poll, at full speed): the seconds since the
-; relay last spoke; from NOREPLY_S on, NO REPLY and them on the first line
-; (and a WRITE that failed: its status on the last).
+; relay last spoke; from NOREPLY_S on, NO REPLY and them on the first line.
 net_wait:
         lda nwf
         clc
@@ -7797,16 +7888,6 @@ net_wait:
         jsr two
         stx mlob + 12
         sta mlob + 13
-        lda wst                         ; (a WRITE's status: 00 is OK)
-        beq @r
-        cmp #'0'
-        bne :+
-        lda wst + 1
-        cmp #'0'
-        beq @r
-:       ldx #<wst
-        ldy #>wst
-        jmp lob_stat
 @r:     rts
 
 ; The lobby's first line from the text at A/X (16 screen codes).
@@ -8463,10 +8544,8 @@ hbit:    .byte 1, 1, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4  ; players' mask: 
 m_join:    SCR " JOINING RELAY  "      ; (the lobby's first line)
 m_wait:    SCR " WAITING        "
 m_count:   SCR " STARTING IN    "
-m_nouci:   SCR " TURN UCI ON    "
-m_nonet:   SCR " CANNOT CONNECT "
-m_conn:    SCR " CONNECTING     "      ; (the try at 12)
-m_norep:   SCR " NO REPLY   00S "      ; (the seconds at 12)
+                                        ; (m_nouci, m_nonet, m_conn, m_norep:
+                                        ; elsewhere, MPCODE is full)
 m_refused: SCR " RELAY SAID NO  "
 m_taken:   SCR " NAME IS TAKEN  "
 m_desync:  SCR "     DESYNC     "
@@ -8474,7 +8553,7 @@ ord_a:   SCR "SNRT"                     ; 1ST 2ND 3RD 4TH
 ord_b:   SCR "TDDH"
 msg_lap:   SCR "      LAP n     "
 msg_fin:   SCR "  2ND   +6 PTS  "
-msg_win:   SCR "YOU WIN +10 PTS "
+msg_win:   SCR "YOU WIN  +10 PTS"      ; (all 16: centred, the flags outside)
 txt_lap:   SCR "LAP  "
 txt_pos:   SCR "POS   "
 txt_time0:  SCR "TIME "
@@ -10326,12 +10405,16 @@ sc_over:
 ; its height over the road (lift, 8.8) growing by vz - vr, till it lands.
 ; High up (JUMP_HI units) it neither steers nor hits anything (traffic, ice
 ; and oil pass under).  A flight of JUMP_PTS frames scores 100, of
-; JUMP_BIG 500 with BIG AIR.  All from the game's state (the same
-; everywhere).  The block: the car's, 410 units ahead of the camera.
+; JUMP_BIG 1000 with BIG AIR and its points on the message (a race: BIG
+; AIR alone), and 500 more for each JUMP_MORE frames on (5000 at most).
+; All from the game's state (the same everywhere).  The block: the car's,
+; 410 units ahead of the camera.
 JUMP_G   = 115                  ; gravity, 256ths of a unit a frame a frame
 JUMP_HI  = 3
 JUMP_PTS = 10
 JUMP_BIG = 30
+JUMP_MORE = 10
+AIR_MAX  = 8
 jump:   clc                             ; the car's block: (pos + 410) / 1024
         lda pos0
         adc #<410
@@ -10446,17 +10529,64 @@ jump:   clc                             ; the car's block: (pos + 410) / 1024
         ldx #$01
         jsr sc_add
         jmp @road
-:       lda #0                          ; 500, BIG AIR
-        ldx #$05
+:       sbc #JUMP_BIG                   ; BIG AIR: 1000, and 500 for each
+        ldy #0                          ; JUMP_MORE frames more (AIR_MAX
+@ten:   cmp #JUMP_MORE                  ; times at most)
+        bcc @bcd
+        sbc #JUMP_MORE
+        iny
+        cpy #AIR_MAX
+        bne @ten
+@bcd:   lda #$10                        ; (BCD hundreds: 10, + 5 a time)
+        php
+        sei                             ; (no IRQ in decimal mode)
+        sed
+@k:     dey
+        bmi :+
+        clc
+        adc #$05
+        bcc @k
+:       plp
+        sta t2
+        tax
+        lda #0
         jsr sc_add
         lda state
         cmp #ST_PLAY
-        beq :+
-        jmp @road
-:       lda #<msg_air
+        bne :+
+        jsr air_say
+:       jmp @road
+
+.pushseg
+.segment "HICODE"                       ; (WXCODE is full)
+; BIG AIR's message, its points (t2: BCD hundreds) on it; a race: BIG AIR
+; alone (no score there).
+air_say:
+        lda mp
+        bne @plain
+        ldy #15                         ; " BIG AIR  +1500 "
+:       lda msg_airp,y
+        sta msg_buf,y
+        dey
+        bpl :-
+        lda t2
+        lsr
+        lsr
+        lsr
+        lsr
+        ora #$30
+        sta msg_buf + 11
+        lda t2
+        and #$0F
+        ora #$30
+        sta msg_buf + 12
+        lda #<msg_buf
+        ldx #>msg_buf
+        jmp message
+@plain: lda #<msg_air
         ldx #>msg_air
-        jsr message
-        jmp @road
+        jmp message
+.popseg
 
 ; car_sprite: its y (t0) up by the height (1.5 lines a unit, 72 at most),
 ; a bump after landing; in the air the shadow (entry S_SHADOW, past the
@@ -11046,6 +11176,7 @@ msg_cpb:   SCR " CHECKPOINT +nn "
 msg_over:  SCR "    TIME  UP    "
 msg_best:  SCR " NEW BEST SCORE "
 msg_air:   SCR "    BIG  AIR    "
+msg_airp:  SCR " BIG AIR  +1000 "      ; (the thousands at 11, hundreds 12)
 gap_spr:   .byte <208, VICX_SW_64 | VICX_SH_8, 6, VICX_S_ON
 shadow_e:  .byte <128, (>128 & 3) | VICX_SW_64 | VICX_SH_8, 0, VICX_S_ON
            .word P_SHADOW
@@ -11355,6 +11486,8 @@ nws:        .res 1              ; the relay last spoke (in the lobby)
 pw:         .res 2              ; lob_relay: the port, being printed
 pt:         .res 1
 pz:         .res 1              ; (a digit put)
+mrc:        .res 1              ; mp_rv: the car,
+mrn:        .res 1              ; the cars someone drives
 mslot:      .res 1
 mpl:        .res 1
 pcar:       .res 1              ; mp_place's car
