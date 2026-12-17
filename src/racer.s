@@ -7576,17 +7576,26 @@ NET_RACE = 2
 
 ; MULTIPLAYER (fire on the menu): the socket if there is none, then the
 ; lobby on the panel (HELLO at once); without a network the reason there.
+; Until the relay answers the panel says what is going on: the relay's
+; address under the first line; CONNECTING (drawn at once: the open
+; waits, a host's name looked up), and the try (2, 3); JOINING RELAY;
+; NO REPLY and the seconds when the relay has said nothing for NOREPLY_S
+; (net_wait).  An open or a WRITE that failed: the Ultimate's status on
+; the last line.
+NOREPLY_S = 5
 net_join:
         lda #2                          ; the lobby's lines on the panel
         sta mopt
-        inc mdirty
-        ldx #63                         ; (no names yet)
-        lda #$20
-:       sta mlob + 16,x
-        dex
-        bpl :-
+        jsr lob_clear                   ; (no names yet)
+        jsr lob_relay
+        lda #0
+        sta nwf
+        sta nws
         lda handle_ok
         bne @hello
+        lda #<m_conn
+        ldx #>m_conn
+        jsr lob_line0
         jsr net_slow
         jsr net_open
         php
@@ -7630,7 +7639,16 @@ net_open:
         jsr uci_collect
         lda #3                          ; open: three tries
         sta mk2
-@open:  ldx #<c_open
+@open:  lda #4                          ; (the try on the panel, now: a
+        sec                             ; name's lookup can take seconds)
+        sbc mk2
+        cmp #2
+        bcc :+
+        ora #$30
+        sta mlob + 12
+        inc mdirty
+:       jsr menu_draw
+        ldx #<c_open
         ldy #>c_open
         jsr uci_issue
 :       jsr uci_ready
@@ -7658,11 +7676,138 @@ net_open:
         sta ns
         clc
         rts
-@nonet: lda #<m_nonet
+@nonet: ldx #<sbuf                      ; (the Ultimate's why: the last line)
+        ldy #>sbuf
+        jsr lob_stat
+        lda #<m_nonet
         ldx #>m_nonet
 @fail:  jsr lob_line0
         sec
         rts
+
+; The lobby's lines 1-4 cleared.
+lob_clear:
+        ldx #63
+        lda #$20
+:       sta mlob + 16,x
+        dex
+        bpl :-
+        inc mdirty
+        rts
+
+.pushseg
+.segment "XCODE"                        ; (MPCODE is full)
+; A status of the Ultimate's at Y:X (ASCII, ended by 0: sbuf, wst) on the
+; lobby's last line, as much as fits.
+lob_stat:
+        stx pp
+        sty pp + 1
+        ldy #0
+:       lda (pp),y
+        beq :+
+        jsr sc_of
+        sta mlob + 64,y
+        iny
+        cpy #16
+        bne :-
+:       inc mdirty
+        rts
+
+; The relay's address on lines 1-3, as much as fits: its host (c_host),
+; ":" and the port (c_open's).
+lob_relay:
+        lda #0
+        sta mk2                         ; (the place on the lines)
+        tay
+:       lda c_host,y
+        beq :+
+        jsr sc_of
+        jsr lr_put
+        iny
+        cpy #RLY_HOST
+        bne :-
+:       lda #':'
+        jsr lr_put
+        lda c_open + 3
+        sta pw
+        lda c_open + 4
+        sta pw + 1
+        ldy #0                          ; five digits, from 10000s
+        sty pz
+@dg:    ldx #0
+@sub:   lda pw
+        sec
+        sbc pdec_l,y
+        sta pt
+        lda pw + 1
+        sbc pdec_h,y
+        bcc @put
+        sta pw + 1
+        lda pt
+        sta pw
+        inx
+        bne @sub
+@put:   txa                             ; (a 0 before the first other digit:
+        ora pz                          ; left out, but for the ones)
+        bne :+
+        cpy #4
+        bne @nx
+:       inc pz
+        txa
+        ora #$30
+        jsr lr_put
+@nx:    iny
+        cpy #5
+        bne @dg
+        inc mdirty
+        rts
+lr_put: ldx mk2                         ; A at the next place (to 48), keeps Y
+        cpx #48
+        bcs :+
+        sta mlob + 16,x
+        inc mk2
+:       rts
+pdec_l:  .byte <10000, <1000, <100, <10, <1
+pdec_h:  .byte >10000, >1000, >100, >10, >1
+.popseg
+
+; Each step in the lobby (net_poll, at full speed): the seconds since the
+; relay last spoke; from NOREPLY_S on, NO REPLY and them on the first line
+; (and a WRITE that failed: its status on the last).
+net_wait:
+        lda nwf
+        clc
+        adc dt
+        sta nwf
+        cmp fps_sec
+        bcc @r
+        sbc fps_sec
+        sta nwf
+        lda nws
+        cmp #99
+        bcs :+
+        inc nws
+:       lda nws
+        cmp #NOREPLY_S
+        bcc @r
+        lda #<m_norep
+        ldx #>m_norep
+        jsr lob_line0
+        lda nws
+        jsr two
+        stx mlob + 12
+        sta mlob + 13
+        lda wst                         ; (a WRITE's status: 00 is OK)
+        beq @r
+        cmp #'0'
+        bne :+
+        lda wst + 1
+        cmp #'0'
+        beq @r
+:       ldx #<wst
+        ldy #>wst
+        jmp lob_stat
+@r:     rts
 
 ; The lobby's first line from the text at A/X (16 screen codes).
 lob_line0:
@@ -7700,8 +7845,11 @@ net_poll:
         lda #0
         sta nread
         jsr on_read
-:
-        lda nsgo                        ; START came: the race, at full speed
+:       lda nst                         ; the lobby: the relay's silence
+        cmp #NET_LOBBY
+        bne :+
+        jsr net_wait
+:       lda nsgo                        ; START came: the race, at full speed
         beq :+
         lda #0
         sta nsgo
@@ -7926,6 +8074,10 @@ on_read:
 
 ; LOBBY: GROUP (4), state, seconds, players (mask), NAMES (4 x 8)
 on_lobby:
+        lda #0                          ; (the relay spoke)
+        sta nwf
+        sta nws
+        jsr lob_clear                   ; (the address, a status: gone)
         lda rbuf + 7
         bne :+
         lda #<m_wait
@@ -8312,7 +8464,9 @@ m_join:    SCR " JOINING RELAY  "      ; (the lobby's first line)
 m_wait:    SCR " WAITING        "
 m_count:   SCR " STARTING IN    "
 m_nouci:   SCR " TURN UCI ON    "
-m_nonet:   SCR " NO NETWORK     "
+m_nonet:   SCR " CANNOT CONNECT "
+m_conn:    SCR " CONNECTING     "      ; (the try at 12)
+m_norep:   SCR " NO REPLY   00S "      ; (the seconds at 12)
 m_refused: SCR " RELAY SAID NO  "
 m_taken:   SCR " NAME IS TAKEN  "
 m_desync:  SCR "     DESYNC     "
@@ -11196,6 +11350,11 @@ tx:         .res 2
 mk2:        .res 1
 mk3:        .res 1
 wst:        .res 16             ; the last WRITE's
+nwf:        .res 1              ; net_wait: frames, and the seconds, since
+nws:        .res 1              ; the relay last spoke (in the lobby)
+pw:         .res 2              ; lob_relay: the port, being printed
+pt:         .res 1
+pz:         .res 1              ; (a digit put)
 mslot:      .res 1
 mpl:        .res 1
 pcar:       .res 1              ; mp_place's car

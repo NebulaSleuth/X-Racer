@@ -56,6 +56,15 @@ The network race needs the Relay, a separate server:
 [Relay](https://github.com/NebulaSleuth/Relay). The game finds it at the
 address built in (see Building); nothing of the Relay is in this repo.
 
+Until the Relay answers, the lobby shows what is going on, with the
+relay's address under it: TURN UCI ON (the command interface is off),
+CONNECTING (and the try, 2 or 3, while the socket opens and the host's
+name is looked up), CANNOT CONNECT (the socket did not open; the
+Ultimate's own status on the last line), JOINING RELAY, then NO REPLY
+and the seconds once the relay has said nothing for 5 s (a WRITE that
+failed: its status on the last line). The first answer from the relay
+replaces them with the lobby.
+
 `VICX.RLY` changes the relay without a new build. It is a plain text file
 holding one line, `host[:port]`: for example `192.168.1.200` or
 `arena.nebulasleuth.com:6465`. Make it in Notepad and put it where
