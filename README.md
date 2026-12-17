@@ -46,10 +46,12 @@ relay's rows of sticks; a race is 2 laps from a 2x2 grid, with the
 stage's weather. The seven cars and trucks of the traffic are shared out
 among the cars a player drives (not the Relay's bots), each coming back
 ahead of its own car once no player can see it, so a player far ahead
-of the others still meets as much of it as in a game alone. The finish says the points (10, 6, 4, 3 by place; a
-car still racing when the race ends, 30 s after the first, is placed
-by distance), which the relay records with a podium count for
-registered names. HIGH SCORES is the relay's first page for `RACR`
+of the others still meets as much of it as in a game alone. The finish says the points: 1 for the race and 3 for each car placed
+behind (1 for a car the Relay's bot drives), so a win over three cars is
+10 and over one is 4, and a small race is worth no more than a big one
+(a car still racing when the race ends, 30 s after the first, is placed
+by distance). The relay records them with a podium count for registered
+names. HIGH SCORES is the relay's first page for `RACR`
 (QUERY), ranked by points. NAME on the menu is typed once and saved,
 with the relay's token for it, as `VICX.ID` (16 bytes: the name, then
 the token) at the first drive root that takes it (`/SD`, `/Usb0`,

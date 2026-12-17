@@ -902,6 +902,8 @@ step_end:
 ; Test build: the cycles call RACER_PROF of the main loop takes (with
 ; interrupts off, counted by CIA 2's timer A), averaged over 64 steps after
 ; the first 64; VICE's exit code is the average / 128.
+.pushseg
+.segment "WXCODE"                       ; (MPCODE is full in these builds)
 prof_start:
         sei
         lda #$FF
@@ -910,6 +912,7 @@ prof_start:
         lda #%00010001                  ; load, run continuously
         sta $DD0E
         rts
+.popseg
 prof_end:
         lda #0
         sta $DD0E                       ; stop
@@ -935,7 +938,7 @@ prof_end:
         lda prof_s
         sta $D7FF
 :       rts
-.endif
+.else
         lda prof_n
         cmp #128
         beq @skip                       ; (done)
@@ -971,6 +974,7 @@ prof_end:
         rol
         sta $D7FF
 @skip:  rts
+.endif
 .popseg
 .endif
 
@@ -6116,9 +6120,11 @@ mp_finish:
         sta fin,x
         cpx lcar
         bne @n
-        stx mk
+        txa                             ; (mp_plx uses mk)
+        pha
         jsr mp_ord                      ; nTH +n PTS (first: YOU WIN)
-        ldx mk
+        pla
+        tax
 @n:     inx
         cpx ncars
         bne @c
@@ -6147,19 +6153,20 @@ mp_finish:
         jmp mp_ord
 @r:     rts
 
-; This machine's place and the points it gets (send_result's) as the
-; message: "  2ND   +6 PTS  ", first "YOU WIN +10 PTS ".
+; This machine's place and the points it gets (mp_pts) as the message:
+; "  2ND   +4 PTS  ", first "YOU WIN  +7 PTS" (+10 as it stands).
 mp_ord: jsr mp_place
         tax
         ldy #15
         cpx #1
         bne @pl
-:       lda msg_win,y                   ; YOU WIN +10 PTS
+:       lda msg_win,y                   ; YOU WIN  +10 PTS
         sta msg_buf,y
         dey
         bpl :-
-        bmi @m
-@pl:    lda msg_fin,y                   ; nTH +n PTS
+        lda #9                          ; (its points' 3 at 9)
+        bne @m
+@pl:    lda msg_fin,y                   ; nTH  +n PTS
         sta msg_buf,y
         dey
         bpl @pl
@@ -6170,15 +6177,56 @@ mp_ord: jsr mp_place
         sta msg_buf + 3
         lda ord_b - 1,x
         sta msg_buf + 4
-        lda pts_b - 1,x
-        sta msg_buf + 8
-        lda pts_c - 1,x
-        sta msg_buf + 9
-@m:     lda #<msg_buf
+        lda #7                          ; (at 7)
+@m:     pha
+        lda lcar
+        jsr mp_pts
+        tax
+        pla
+        tay
+        txa
+        cmp #10                         ; (10: as it stands)
+        bcs @s
+        ora #$30
+        sta msg_buf + 2,y
+        lda #$2B                        ; " +n"
+        sta msg_buf + 1,y
+        lda #$20
+        sta msg_buf,y
+@s:     lda #<msg_buf
         ldx #>msg_buf
         jmp message
-pts_b:  SCR "1+++"                      ; +10 +6 +4 +3 (res_pts)
-pts_c:  SCR "0643"
+
+; Car A's points: 1 for the race, and 3 for each car placed after it (1
+; for a car the relay's bot drove); its place left in pqp.  The same on
+; every machine: the places and mbt are.
+mp_pts: sta pqc
+        jsr mp_plx
+        sta pqp
+        lda #1
+        sta pqs
+        ldx ncars
+@l:     dex
+        bmi @o
+        cpx pqc
+        beq @l
+        stx pqy
+        txa
+        jsr mp_plx
+        ldx pqy
+        cmp pqp
+        beq @l                          ; (level: not beaten)
+        bcc @l                          ; ahead of it
+        lda #3
+        ldy mbt,x
+        beq :+
+        lda #1
+:       clc
+        adc pqs
+        sta pqs
+        bne @l
+@o:     lda pqs
+        rts
 
 ; This machine's place, 1-ncars: 1 + the cars over the line before it, or
 ; (still racing) also those further on.  mp_plx: car A's.
@@ -8055,9 +8103,9 @@ send_input:
         lda #3 + 8
         jmp send_cbuf
 
-; RESULT: the step it ended at (2), the winner's slot, the points (4: by
-; place, those still racing placed by distance, the HUD's POS) and the
-; podiums (4: 1 for the first three).
+; RESULT: the step it ended at (2), the winner's slot, the points (4:
+; mp_pts', by place, those still racing placed by distance, the HUD's POS)
+; and the podiums (4: 1 for the first three).
 send_result:
         lda #'F'
         sta cbuf + 4
@@ -8079,11 +8127,10 @@ send_result:
         stx cbuf + 7
 :       stx rsx
         txa
-        jsr mp_plx
+        jsr mp_pts
         ldx rsx
-        tay
-        lda res_pts - 1,y
         sta cbuf + 8,x
+        ldy pqp
         cpy #4
         bcs @nx
         lda #1
@@ -8092,7 +8139,6 @@ send_result:
         bpl @p
         lda #3 + 12
         jmp send_cbuf
-res_pts: .byte 10, 6, 4, 3
 
 send_cbuf:                              ; WRITE_SOCKET of cbuf + 4 on; A: the command's length
         sta cbuf
@@ -11491,6 +11537,10 @@ mrn:        .res 1              ; the cars someone drives
 mslot:      .res 1
 mpl:        .res 1
 pcar:       .res 1              ; mp_place's car
+pqc:        .res 1              ; mp_pts: the car,
+pqp:        .res 1              ; its place,
+pqs:        .res 1              ; its points,
+pqy:        .res 1              ; the car it is compared with
 rsx:        .res 1              ; (send_result's)
 hs_z:       .res 1              ; (hs_pts': a digit seen)
 mlo:        .res 1
