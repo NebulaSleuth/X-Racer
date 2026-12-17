@@ -62,6 +62,10 @@ it) when the name is free; without the relay a registered name stays.
 The network race needs the Relay, a separate server:
 [Relay](https://github.com/NebulaSleuth/Relay). The game finds it at the
 address built in (see Building); nothing of the Relay is in this repo.
+It speaks the Relay's protocol version 4: HELLO, REGISTER, RENAME and
+QUERY end with the cookie from the relay's last CHALLENGE (its check
+that the sender is at its address), and a CHALLENGE is answered by
+sending the request again with the new cookie.
 
 Until the Relay answers, the lobby shows what is going on, with the
 relay's address under it: TURN UCI ON (the command interface is off),

@@ -96,9 +96,11 @@ HUDSHN       = $AA40                ; what they show
 CPU_TEXT     = HUDTXT + 7 * 8       ; the kit's "FPS nn": shown nowhere (text
                                     ; sprite 2 shows nitro's charges)
 .if .defined(RACER_STEP) || .defined(RACER_PROF) || .defined(RACER_TURBO) || .defined(RACER_SPIN)
+TIMING       = 1                    ; (the timing test builds: no HIGH SCORES)
 LD_IN        = $5700                ; (a test build is longer; it gets its
 LD_OUT       = $6500                ; data from the REU image, not the disk)
 .else
+TIMING       = 0
 LD_IN        = $5700                ; the loader's buffer, above this program
 LD_OUT       = $6100                ; (to $80FF: the variables are from $8100)
 .endif
@@ -174,8 +176,8 @@ STR0    = $A800                 ; zeros (no stripes near the horizon)
 rbuf    = $A900                 ; a network reply (256)
 ring    = $AA80                 ; the steps' rows (RING * 4: to $AB7F)
 tag     = $AB80                 ; the step each ring slot holds (RING)
-cbuf    = $ABC0                 ; a command (32)
-sbuf    = $ABE0                 ; a reply's status (16)
+cbuf    = $ABC0                 ; a command (40: a version 4 HELLO, 38)
+sbuf    = $ABE8                 ; a reply's status (16, to $ABF7)
 mtxt    = $FE00                 ; the menu's lines (80; under the KERNAL,
 mshown  = $FE50                 ; after the curve tables), as drawn on the
 mlob    = $FEA0                 ; panel, the lobby's lines: to $FEEF
@@ -6539,7 +6541,7 @@ id_set: ldx #7
         bne @ren                        ; REGISTER the new one
         dex
         bpl :-
-        lda #3 + 9
+        lda #3 + 17                     ; (REGISTER, version 4: 17)
         bne @ask
 @ren:   ldx #7
 :       lda nold,x
@@ -6548,7 +6550,7 @@ id_set: ldx #7
         sta cbuf + 21,x
         dex
         bpl :-
-        lda #3 + 25
+        lda #3 + 33                     ; (RENAME, version 4: 33)
 @ask:   jsr id_reg
         cmp #1
         beq @bad
@@ -6557,7 +6559,7 @@ id_set: ldx #7
         cmp #3
         bne :+
         lda cbuf                        ; no relay: a registered name stays
-        cmp #3 + 25                     ; until it can be renamed (typing on)
+        cmp #3 + 33                     ; until it can be renamed (typing on)
         beq @off
         lda #NM_GUEST                   ; (a guest's: a guest; asked next
         jsr nm_show                     ; time the name is set)
@@ -6627,12 +6629,7 @@ relay_ask:
         bcs @none
 :       lda #100
         sta rq_n
-@send:  lda #NET_T
-        sta cbuf + 1
-        lda #N_WRITE
-        sta cbuf + 2
-        lda handle
-        sta cbuf + 3
+@send:  jsr ck_put                      ; (the cookie in, the header)
         ldx #<cbuf
         ldy #>cbuf
         jsr uci_do
@@ -6652,7 +6649,11 @@ relay_ask:
         lda rbuf + 1
         bne @again
         lda rbuf + 2
-        cmp rq_t
+        cmp #'C'                        ; CHALLENGE: again, with its cookie
+        bne :+                          ; (not a try)
+        jsr ck_take
+        jmp @send
+:       cmp rq_t
         bne @again
         clc
         rts
@@ -7002,6 +7003,11 @@ mtpl3:  SCR " JOIN RACE      "
         SCR "                "
         SCR "                "
 
+.if TIMING                              ; (test builds timing the road, alone:
+hs_enter:                               ; their MPCODE is full)
+hs_draw:
+        rts
+.else
 ; HIGH SCORES: the relay's first page (10 players at most, QUERY: this
 ; game, page 0, this name) on the panel, 4 at a time; no relay: said so.
 hs_enter:
@@ -7024,7 +7030,7 @@ hs_enter:
         sta cbuf + 10,x
         dex
         bpl :-
-        lda #17
+        lda #3 + 22                     ; (version 4: 22, the COOKIE last)
         sta cbuf
         lda #'P'
         jsr relay_ask
@@ -7202,6 +7208,7 @@ hs_dhi: .byte >1000, >100, >10, >1
 hs_hdr: SCR "   NAME      PTS"
 hs_say: SCR "  NO RACES YET  "
         SCR "    NO RELAY    "
+.endif
 .popseg
 
 ; A race's HUD (hud, each step): LAP n/N, POS n, and after it (text sprite
@@ -7576,8 +7583,7 @@ mp_new: sta ncars
         sta minfo
         jsr reset_run
         jsr song_set
-        XRAM_TO_VRAM SHADOW, SHADOW_V, SHADOW_LEN   ; (as nos_new: the font's
-                                        ; glyphs 33-40 until then)
+        jsr shd_load                    ; (the font's glyphs 33-40 until then)
         XRAM_TO_VRAM FLAGS, FLAGS_V, FLAGS_LEN      ; (the winner's flags)
         jsr mp_wx                       ; the race's weather
         lda #0
@@ -7674,11 +7680,16 @@ mp_off: lda #0
         sta txt_stage,x
         dex
         bpl :-
+        ; falls into shd_load: the demo behind the menu jumps too
+; The car's shadow into the HUD font's glyphs 33-40 (the font is built
+; there at the start), before the demo, a game (both: mp_off) or a race.
+shd_load:
+        XRAM_TO_VRAM SHADOW, SHADOW_V, SHADOW_LEN
         rts
 
 
 ; --- the network: a race through the relay -------------------------------------------
-; The arena's relay (arena/relay.py; protocol version 3, game RACR):
+; The arena's relay (arena/relay.py; protocol version 4, game RACR):
 ; MULTIPLAYER on the menu opens a UDP socket to it through the Ultimate's
 ; command interface (UCI, network target), says HELLO, and shows the lobby
 ; on the panel (WAITING or STARTING IN n, the names).  START gives the
@@ -8071,6 +8082,33 @@ net_poll2:
         ldy #>cbuf
         jmp uci_issue
 
+; The protocol's version 4 address check (relay docs/relay.md 6.13): a
+; CHALLENGE's cookie (rbuf + 3 on) kept, for the end of every HELLO,
+; REGISTER, RENAME and QUERY.  Uses X.
+ck_take:
+        ldx #7
+:       lda rbuf + 3,x
+        sta hello_ck,x
+        dex
+        bpl :-
+        rts
+; cbuf for relay_ask: the cookie as its message's last 8 bytes (to cbuf +
+; cbuf), and the WRITE's header.  Uses A, X, Y.
+ck_put: ldy cbuf
+        ldx #7
+:       lda hello_ck,x
+        sta cbuf,y
+        dey
+        dex
+        bpl :-
+ck_hdr: lda #NET_T                      ; (send_cbuf's too)
+        sta cbuf + 1
+        lda #N_WRITE
+        sta cbuf + 2
+        lda handle
+        sta cbuf + 3
+        rts
+
 send_hello:
         ldx #HELLO_LEN - 1
 :       lda hello,x
@@ -8142,12 +8180,7 @@ send_result:
 
 send_cbuf:                              ; WRITE_SOCKET of cbuf + 4 on; A: the command's length
         sta cbuf
-        lda #NET_T
-        sta cbuf + 1
-        lda #N_WRITE
-        sta cbuf + 2
-        lda handle
-        sta cbuf + 3
+        jsr ck_hdr
         lda #0
         sta nfs
         lda #NS_WRITE
@@ -8173,6 +8206,12 @@ on_read:
 :       cmp #'S'
         bne :+
         jmp on_start
+:       cmp #'C'                        ; CHALLENGE (the address check): its
+        bne :+                          ; cookie, and the HELLO again at once
+        jsr ck_take
+        lda #25
+        sta nfs
+        rts
 :       cmp #'R'
         bne @out
         lda #0                          ; refused: why, on the panel
@@ -8581,11 +8620,12 @@ c_host:  .byte RELAY_HOST, 0            ; (VICX.RLY's, if there is one)
 .endif
         .res n - .strlen(text), 0
 .endmacro
-hello:   .byte "H", 3, "RACR"           ; version 3: GAME, NAME, GROUP, token
-         PADSTR RACER_NAME, 8
+hello:   .byte "H", 4, "RACR"           ; version 4: GAME, NAME, GROUP, token,
+         PADSTR RACER_NAME, 8           ; COOKIE
          PADSTR RACER_GROUP, 4
          RACER_TOKEN
-HELLO_LEN = * - hello
+hello_ck: .res 8, 0                     ; the latest CHALLENGE's cookie
+HELLO_LEN = * - hello                   ; 34
 hbit:    .byte 1, 1, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4  ; players' mask: the cars
 m_join:    SCR " JOINING RELAY  "      ; (the lobby's first line)
 m_wait:    SCR " WAITING        "
@@ -10103,7 +10143,6 @@ nos_new:
         sta vz + 1
         sta land_t
         sta score
-        XRAM_TO_VRAM SHADOW, SHADOW_V, SHADOW_LEN   ; (once is enough; cheap)
         lda #0
         sta score + 1
         sta score + 2
