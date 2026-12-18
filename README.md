@@ -74,7 +74,10 @@ name is looked up), CANNOT CONNECT (the socket did not open; the
 Ultimate's own status on the last line), JOINING RELAY, then NO REPLY
 and the seconds once the relay has said nothing for 5 s. The first
 answer from the relay
-replaces them with the lobby.
+replaces them with the lobby. In a race, every C64 waits for the relay's
+steps; if none come for 10 s (the relay restarted, or the network went),
+the race is given up: MULTIPLAYER's lines, with RELAY LOST on the last
+until the next JOIN RACE.
 
 `VICX.RLY` changes the relay without a new build. It is a plain text file
 holding one line, `host[:port]`: for example `192.168.1.200` or

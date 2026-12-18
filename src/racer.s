@@ -5932,6 +5932,53 @@ mp_rv:  lda #0
         jmp ahead
 @r:     rts
 m_nouci:   SCR " TURN UCI ON    "      ; (the lobby's: MPCODE is full)
+
+; Each step in the lobby or a race (net_poll, at full speed): the seconds
+; since the relay last spoke (on_read sets them to 0).  The lobby: from
+; NOREPLY_S on, NO REPLY and them on the first line.  A race: at LOST_S
+; the relay is gone (restarted, or the network is), and the steps every
+; C64 waits for will not come: the menu, MULTIPLAYER's lines with RELAY
+; LOST on the last (until JOIN RACE; the demo shows no messages).
+LOST_S = 10
+net_wait:
+        lda nwf
+        clc
+        adc dt
+        sta nwf
+        cmp fps_sec
+        bcc @r
+        sbc fps_sec
+        sta nwf
+        lda nws
+        cmp #99
+        bcs :+
+        inc nws
+:       lda nst
+        cmp #NET_RACE
+        beq @race
+        lda nws
+        cmp #NOREPLY_S
+        bcc @r
+        lda #<m_norep
+        ldx #>m_norep
+        jsr lob_line0
+        lda nws
+        jsr two
+        stx mlob + 12
+        sta mlob + 13
+@r:     rts
+@race:  lda nws
+        cmp #LOST_S
+        bcc @r
+        jsr net_quit
+        jsr new_demo
+        ldx #15
+:       lda m_lost,x
+        sta mtpl3 + 64,x
+        dex
+        bpl :-
+        rts
+m_lost:     SCR "   RELAY LOST   "
 .popseg
 .pushseg
 .segment "CODE"
@@ -7732,6 +7779,11 @@ NET_RACE = 2
 ; line.
 NOREPLY_S = 5
 net_join:
+        ldx #15                         ; (RELAY LOST: gone)
+        lda #$20
+:       sta mtpl3 + 64,x
+        dex
+        bpl :-
         lda #2                          ; the lobby's lines on the panel
         sta mopt
         jsr lob_clear                   ; (no names yet)
@@ -7922,33 +7974,6 @@ pdec_l:  .byte <10000, <1000, <100, <10, <1
 pdec_h:  .byte >10000, >1000, >100, >10, >1
 .popseg
 
-; Each step in the lobby (net_poll, at full speed): the seconds since the
-; relay last spoke; from NOREPLY_S on, NO REPLY and them on the first line.
-net_wait:
-        lda nwf
-        clc
-        adc dt
-        sta nwf
-        cmp fps_sec
-        bcc @r
-        sbc fps_sec
-        sta nwf
-        lda nws
-        cmp #99
-        bcs :+
-        inc nws
-:       lda nws
-        cmp #NOREPLY_S
-        bcc @r
-        lda #<m_norep
-        ldx #>m_norep
-        jsr lob_line0
-        lda nws
-        jsr two
-        stx mlob + 12
-        sta mlob + 13
-@r:     rts
-
 ; The lobby's first line from the text at A/X (16 screen codes).
 lob_line0:
         sta pp
@@ -7985,9 +8010,8 @@ net_poll:
         lda #0
         sta nread
         jsr on_read
-:       lda nst                         ; the lobby: the relay's silence
-        cmp #NET_LOBBY
-        bne :+
+:       lda nst                         ; the lobby or a race: the relay's
+        beq :+                          ; silence
         jsr net_wait
 :       lda nsgo                        ; START came: the race, at full speed
         beq :+
@@ -8196,6 +8220,9 @@ on_read:
         bcc @out
         lda rbuf + 1
         bne @out                        ; ($FFFF: nothing came)
+        ldx #0                          ; (the relay spoke: net_wait's 0)
+        stx nwf
+        stx nws
         lda rbuf + 2
         ldx nst
         cpx #NET_RACE
@@ -8240,9 +8267,6 @@ on_read:
 
 ; LOBBY: GROUP (4), state, seconds, players (mask), NAMES (4 x 8)
 on_lobby:
-        lda #0                          ; (the relay spoke)
-        sta nwf
-        sta nws
         jsr lob_clear                   ; (the address, a status: gone)
         lda rbuf + 7
         bne :+
